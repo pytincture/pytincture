@@ -347,6 +347,7 @@ Two pre-load globals are public:
 | `allowPublicWidgetIndex` | standalone: `true`; service: backend policy | Permit an exact custom widget package pin to use PyPI only after backend-wheel resolution. Hosted pages enable it only for specs in `PYTINCTURE_WIDGET_PUBLIC_INDEX_ALLOWLIST`. |
 | `requestUuid` | generated | Cache namespace; service mode supplies one per server process. |
 | `csrfCookieName` | page protocol | Exact framework CSRF cookie selected by hosted runtime metadata. |
+| `bffTimeouts` | page protocol | Deployment `callSeconds` and `streamIdleSeconds` that generated clients outwait. Generated service pages supply it; invalid or incomplete values are ignored. |
 | `mode` | `"auto"` | Legacy delivery: `"package"`, `"inline"`, or automatic selection; independent of `deliveryMode`. |
 | `onLifecycleEvent` | `null` | Callback for stage start/completion/failure, compatibility, fallback, error, and ready events. |
 | `pyodideBaseUrl` | bundled path | Trailing-slash base for Pyodide assets. |

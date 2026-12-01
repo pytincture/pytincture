@@ -1,6 +1,6 @@
 import asyncio
 
-from pytincture.dataclass import backend_for_frontend, bff_stream, bff_external, bff_http_methods
+from pytincture.dataclass import backend_for_frontend, bff_limits, bff_stream, bff_external, bff_http_methods
 
 
 @backend_for_frontend(include_session_methods_in_docs=True)
@@ -23,6 +23,11 @@ class E2EData:
         for index in range(count):
             await asyncio.sleep(0)
             yield {"kind": "stream", "value": index}
+
+    @bff_limits(call_timeout_seconds=60)
+    async def slow_call(self):
+        await asyncio.sleep(37)
+        return "slow"
 
     async def fetch(self):
         return "fetch"

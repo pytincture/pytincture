@@ -869,3 +869,12 @@ test("browser console forwarding redacts secrets and bounds complex messages", (
     assert.equal(message.includes("[circular]"), true);
     assert.equal(message.length <= 800, true);
 });
+
+test("page BFF timeouts are accepted only as complete positive numbers", () => {
+    const valid = { callSeconds: 120, streamIdleSeconds: 45 };
+    assert.deepEqual(normalizeConfig({ application: "sample", bffTimeouts: valid }).bffTimeouts, valid);
+    for (const value of [undefined, null, 5, {}, { callSeconds: 120 }, { ...valid, callSeconds: 0 },
+        { ...valid, streamIdleSeconds: "45" }, { ...valid, callSeconds: Infinity }]) {
+        assert.equal(normalizeConfig({ application: "sample", bffTimeouts: value }).bffTimeouts, null);
+    }
+});

@@ -63,6 +63,7 @@ const DEFAULT_CONFIG = {
     allowPublicWidgetIndex: null,
     requestUuid: null,
     csrfCookieName: null,
+    bffTimeouts: null,
     mode: "auto", // 'package', 'inline', or 'auto'
     pyodideBaseUrl: "./frontend/pyodide/0.29.3/full/",
     pyodideScriptIntegrity: null,
@@ -488,6 +489,12 @@ function defaultCsrfCookieName() {
     return "pytincture-dev-csrf";
 }
 
+function normalizeBffTimeouts(value) {
+    const valid = seconds => Number.isFinite(seconds) && seconds > 0;
+    if (!valid(value?.callSeconds) || !valid(value?.streamIdleSeconds)) return null;
+    return Object.freeze({callSeconds: value.callSeconds, streamIdleSeconds: value.streamIdleSeconds});
+}
+
 function normalizeCsrfCookieName(cookieName) {
     const selected = cookieName || defaultCsrfCookieName();
     if (!isCsrfCookieName(selected)) {
@@ -526,6 +533,7 @@ function normalizeConfig(arg1, widgetlib, entrypoint) {
         merged.pyodideBaseUrl = ensureTrailingSlash(merged.pyodideBaseUrl);
         merged.requestUuid = merged.requestUuid || makeRequestId();
         merged.csrfCookieName = normalizeCsrfCookieName(merged.csrfCookieName);
+        merged.bffTimeouts = normalizeBffTimeouts(merged.bffTimeouts);
         merged.entrypoint = merged.entrypoint || merged.application;
         merged.devWidgetHost = resolveDevWidgetHost(merged.devWidgetHost);
         if (merged.allowPublicWidgetIndex === null) {
@@ -1811,6 +1819,7 @@ async function runStartup(config, loadingOverlay, operations = DEFAULT_RUNTIME_O
 async function runTinctureApp(arg1, widgetlib, entrypoint) {
     const config = normalizeConfig(arg1, widgetlib, entrypoint);
     globalThis.__pytinctureCsrfCookieName = config.csrfCookieName;
+    globalThis.__pytinctureBffTimeouts = config.bffTimeouts;
     const loadingOverlay = ensureLoadingOverlay(config);
 
     if (config.enableBackendLogging) {
@@ -1888,6 +1897,7 @@ globalThis.__pytinctureTesting = Object.freeze({
     frameworkCacheName,
     normalizeConfig,
     normalizeCsrfCookieName,
+    normalizeBffTimeouts,
     readCookieValue,
     isExternalAssetUrl,
     isValidSubresourceIntegrity,

@@ -48,6 +48,7 @@
       "allowUnverifiedExternalPyodide",
       "application",
       "backendWidgetSources",
+      "bffTimeouts",
       "csrfCookieName",
       "deliveryMode",
       "devWheelVersion",

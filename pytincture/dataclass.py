@@ -1508,8 +1508,6 @@ def generate_stub_classes(
     replay_state_url = "/_pytincture/state"
     call_timeout = float(get_runtime_env("BFF_CALL_TIMEOUT_SECONDS", "30"))
     stream_idle_timeout = float(get_runtime_env("BFF_STREAM_IDLE_TIMEOUT_SECONDS", "30"))
-    # The browser must outwait the server so the typed server error arrives.
-    default_browser_timeout = max(35.0, call_timeout + 5.0)
 
     decorated_class_nodes = [
         node for node in class_nodes
@@ -1608,30 +1606,49 @@ class _PytinctureSignInRequired(RuntimeError):
             stub_class_code += "    _pytincture_replay_pool = []\n"
             stub_class_code += "    _pytincture_replay_refill_task = None\n"
             stub_class_code += "    _pytincture_sync_warning_emitted = False\n"
-            stub_class_code += f"    _pytincture_browser_timeout = {default_browser_timeout!r}\n"
+            stub_class_code += "    _pytincture_browser_timeout = None\n"
             class_limits = _declared_limits(
                 class_node.decorator_list, bindings=class_bindings
             )
-            browser_timeouts = {}
+            # Declared limits belong to the source, so they can be built in. The
+            # deployment's own timeouts can change later; the page supplies them.
+            declared_waits = {}
             for node in class_node.body:
                 if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or node.name.startswith("_"):
                     continue
                 limits = {**class_limits, **_declared_limits(
                     node.decorator_list, bindings=member_bindings[id(node)]
                 )}
-                longest = limits.get("call_timeout_seconds", call_timeout)
-                if _declared_stream(
+                streaming = _declared_stream(
                     node.decorator_list, bindings=member_bindings[id(node)]
-                )["enabled"]:
-                    # Stream reads also wait for the gap between two items.
-                    longest = max(longest, limits.get(
-                        "stream_idle_timeout_seconds", stream_idle_timeout
-                    ))
-                browser_timeout = max(35.0, longest + 5.0)
-                if browser_timeout != default_browser_timeout:
+                )["enabled"]
+                declared_call = limits.get("call_timeout_seconds")
+                if streaming or declared_call is not None:
                     url = f"{application_prefix}/classcall/{file_identifier}/{class_name}/{node.name}"
-                    browser_timeouts[url] = browser_timeout
-            stub_class_code += f"    _pytincture_browser_timeouts = {browser_timeouts!r}\n"
+                    declared_waits[url] = (
+                        declared_call, limits.get("stream_idle_timeout_seconds"), streaming
+                    )
+            stub_class_code += f"    _pytincture_declared_waits = {declared_waits!r}\n"
+            stub_class_code += "    def _pytincture_page_seconds(self, name, default):\n"
+            stub_class_code += "        try:\n"
+            stub_class_code += "            from js import window\n"
+            stub_class_code += "            value = float(getattr(getattr(window, '__pytinctureBffTimeouts'), name))\n"
+            stub_class_code += "        except (AttributeError, ImportError, TypeError, ValueError):\n"
+            stub_class_code += "            return default\n"
+            stub_class_code += "        return value if 0 < value < float('inf') else default\n"
+            stub_class_code += "    def _pytincture_wait_seconds(self, url=None):\n"
+            stub_class_code += "        if self._pytincture_browser_timeout is not None:\n"
+            stub_class_code += "            return self._pytincture_browser_timeout\n"
+            stub_class_code += "        call, idle, streaming = self._pytincture_declared_waits.get(url, (None, None, False))\n"
+            stub_class_code += "        if call is None:\n"
+            stub_class_code += f"            call = self._pytincture_page_seconds('callSeconds', {call_timeout!r})\n"
+            stub_class_code += "        if streaming:\n"
+            stub_class_code += "            # Stream reads also wait for the gap between two items.\n"
+            stub_class_code += "            if idle is None:\n"
+            stub_class_code += f"                idle = self._pytincture_page_seconds('streamIdleSeconds', {stream_idle_timeout!r})\n"
+            stub_class_code += "            call = max(call, idle)\n"
+            stub_class_code += "        # Outwait the server so its typed error arrives.\n"
+            stub_class_code += "        return max(35.0, call + 5.0)\n"
             stub_class_code += "    def _bff_operation(self, url):\n"
             stub_class_code += "        method_name = str(url).rstrip('/').rsplit('/', 1)[-1]\n"
             stub_class_code += "        return f'{self.__class__.__name__}.{method_name}'\n"
@@ -1691,7 +1708,7 @@ class _PytinctureSignInRequired(RuntimeError):
             stub_class_code += "            raise RuntimeError('Browser state refresh returned no tokens')\n"
             stub_class_code += "        self._pytincture_replay_pool.extend(tokens)\n"
             stub_class_code += "    async def _await_bff(self, awaitable, url=None):\n"
-            stub_class_code += "        return await asyncio.wait_for(awaitable, timeout=self._pytincture_browser_timeouts.get(url, self._pytincture_browser_timeout))\n"
+            stub_class_code += "        return await asyncio.wait_for(awaitable, timeout=self._pytincture_wait_seconds(url))\n"
             stub_class_code += "    def _abort_bff_request(self, controller):\n"
             stub_class_code += "        try:\n"
             stub_class_code += "            controller.abort()\n"

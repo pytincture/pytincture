@@ -39,7 +39,8 @@ def bind(context):
     global _context
     _context = context
 
-async def pytinctureBrowserBff(module, class_name, method, payload, http_method='POST'):
+async def pytinctureBrowserBff(module, class_name, method, payload, http_method='POST', timeout=None):
+    # callBff sets no browser deadline, so the server's timeout always applies.
     if _context is None:
         raise RuntimeError('Mount the microapp before calling its backend')
     if http_method != 'POST':

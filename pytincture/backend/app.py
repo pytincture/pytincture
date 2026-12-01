@@ -1397,9 +1397,15 @@ def _configured_bff_policy_hook() -> Optional[Callable[..., Any]]:
     return hook
 
 
-def _validate_bff_policy_configuration() -> None:
+def _refresh_bff_registry() -> Dict[tuple[str, str, str], Dict[str, Any]]:
     operations = _BFF_REGISTRY_STATE.refresh(get_modules_path())
     _sync_bff_registry_snapshot()
+    return operations
+
+
+def _validate_bff_policy_configuration(operations=None) -> None:
+    if operations is None:
+        operations = _refresh_bff_registry()
     if any(operation.get("policy") for operation in operations.values()):
         if _configured_bff_policy_hook() is None:
             raise RuntimeError(
@@ -1413,16 +1419,20 @@ def validate_bff_policy_configuration() -> None:
     _validate_bff_policy_configuration()
 
 
-def validate_bff_limit_configuration() -> None:
+def _validate_bff_limit_configuration() -> None:
     """Refuse to serve declarations above the deployment's limit ceilings."""
-    _BFF_REGISTRY_STATE.refresh(get_modules_path())
-    _sync_bff_registry_snapshot()
     violations = _BFF_REGISTRY_STATE.limit_violations
     if violations:
         raise RuntimeError(
             "@bff_limits declarations exceed the deployment ceilings "
             "(see BFF_LIMIT_CEILINGS): " + "; ".join(sorted(violations))
         )
+
+
+def validate_bff_registry_configuration() -> None:
+    """Check policies and limits against one refreshed registry snapshot."""
+    _validate_bff_policy_configuration(_refresh_bff_registry())
+    _validate_bff_limit_configuration()
 
 
 def validate_modules_path_trust_configuration() -> None:
@@ -1480,8 +1490,7 @@ def validate_microsoft_identity_admission_configuration() -> None:
 
 
 app.router.add_event_handler("startup", validate_modules_path_trust_configuration)
-app.router.add_event_handler("startup", validate_bff_policy_configuration)
-app.router.add_event_handler("startup", validate_bff_limit_configuration)
+app.router.add_event_handler("startup", validate_bff_registry_configuration)
 app.router.add_event_handler("startup", validate_bff_replay_store_configuration)
 app.router.add_event_handler(
     "startup", validate_microsoft_identity_admission_configuration
@@ -7804,6 +7813,14 @@ async def main_app_route(response: Response, application: str, request: Request)
     index_html = index_html.replace("***REQUEST_UUID***", request_uuid)
     index_html = index_html.replace(
         "***CSRF_COOKIE_NAME_JSON***", _html_script_json(_CSRF_COOKIE)
+    )
+    # Generated clients, prebuilt ones included, read these at page load.
+    index_html = index_html.replace(
+        "***BFF_TIMEOUTS_JSON***",
+        _html_script_json({
+            "callSeconds": BFF_CALL_TIMEOUT_SECONDS,
+            "streamIdleSeconds": BFF_STREAM_IDLE_TIMEOUT_SECONDS,
+        }),
     )
     index_html = index_html.replace(
         "***DEV_WHEEL_VERSION***", _html_script_json(DEVELOPMENT_WIDGET_VERSION_TEXT)

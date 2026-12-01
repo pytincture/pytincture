@@ -698,7 +698,7 @@ class PytinctureConfig:
     bff_limit_ceilings: str | Mapping[str, object] = _setting(
         "",
         "BFF_LIMIT_CEILINGS",
-        "JSON object of maximum values @bff_limits may declare. Unset entries use built-in ceilings; a ceiling is never below the global value.",
+        "JSON object of maximum values @bff_limits may declare. Unset entries use the global value, so raising a limit is opt-in; a ceiling is never below the global value.",
     )
     bff_limits_lower_only: bool = _setting(
         False,

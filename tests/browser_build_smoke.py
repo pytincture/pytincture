@@ -61,12 +61,14 @@ def main():
             assert 'server-implementation-must-not-be-shipped' not in (manifest.parent / 'sources.json').read_text()
         app = create_app(PytinctureConfig(
             modules_path=str(root), allow_runtime_selection=True, delivery_mode="portable-bundle",
+            # Set after the bundles were built: the page supplies the global one.
+            bff_call_timeout_seconds=50, bff_limit_ceilings={'call_timeout_seconds': 60},
             environment={
                 'PYTINCTURE_PUBLIC_ASSET_PATHS': '{"warehouse":["browser/warehouse/*"],"widgets":["browser/widgets/*"],"editor":["browser/editor/*"]}',
                 'ALLOWED_NOAUTH_CLASSCALLS': json.dumps([{
                     'application': 'warehouse', 'file': 'api/catalog.py',
                     'class': 'Catalog', 'function': method,
-                } for method in ('lookup', 'combine', 'ping', 'events', 'raw_events')]),
+                } for method in ('lookup', 'combine', 'ping', 'events', 'raw_events', 'slow_declared', 'slow_deployment')]),
             },
         ))
         with socket.socket() as listener:
@@ -106,6 +108,8 @@ def main():
                         assert any(t['stage'] == 'module-import' and t['durationMs'] >= 0 for t in identity['startupTimings'])
                         page.get_by_role('button', name='Use the DOM', exact=True).click()
                         expect(page.get_by_role('button')).to_have_text('DOM callback worked')
+                        page.locator('#slow').click()
+                        expect(page.locator('#slow')).to_have_text('declared and deployment', timeout=60000)
                         assert page.title() == 'Warehouse'
                         assert page.evaluate("pytinctureBrowserRuntime.captureOutput(\"print('artifact café', end='')\")") == 'artifact café'
                         assert page.evaluate("() => {try {pytinctureBrowserRuntime.captureOutput(\"raise ValueError('expected')\")} catch (_) {return pytinctureBrowserRuntime.captureOutput(\"print('recovered')\")} }") == 'recovered\n'

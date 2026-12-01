@@ -13,27 +13,21 @@ from typing import Any, Callable, Mapping
 class _Limit:
     setting: str
     kind: str  # "bytes", "count" or "seconds"
-    ceiling: int | float
 
 
 _MIB = 1024 * 1024
-# Built-in ceilings are four times the built-in default, or twice for depth.
 LIMITS: Mapping[str, _Limit] = {
-    "request_max_depth": _Limit("BFF_REQUEST_MAX_DEPTH", "count", 64),
-    "request_max_items": _Limit("BFF_REQUEST_MAX_ITEMS", "count", 400_000),
-    "result_max_bytes": _Limit("BFF_RESULT_MAX_BYTES", "bytes", 200 * _MIB),
-    "result_max_depth": _Limit("BFF_RESULT_MAX_DEPTH", "count", 64),
-    "result_max_items": _Limit("BFF_RESULT_MAX_ITEMS", "count", 4_000_000),
-    "call_timeout_seconds": _Limit("BFF_CALL_TIMEOUT_SECONDS", "seconds", 120.0),
-    "stream_max_bytes": _Limit("BFF_STREAM_MAX_BYTES", "bytes", 200 * _MIB),
-    "stream_max_items": _Limit("BFF_STREAM_MAX_ITEMS", "count", 4_000_000),
-    "stream_max_seconds": _Limit("BFF_STREAM_MAX_SECONDS", "seconds", 1200.0),
-    "stream_idle_timeout_seconds": _Limit(
-        "BFF_STREAM_IDLE_TIMEOUT_SECONDS", "seconds", 120.0
-    ),
-    "stream_write_timeout_seconds": _Limit(
-        "BFF_STREAM_WRITE_TIMEOUT_SECONDS", "seconds", 120.0
-    ),
+    "request_max_depth": _Limit("BFF_REQUEST_MAX_DEPTH", "count"),
+    "request_max_items": _Limit("BFF_REQUEST_MAX_ITEMS", "count"),
+    "result_max_bytes": _Limit("BFF_RESULT_MAX_BYTES", "bytes"),
+    "result_max_depth": _Limit("BFF_RESULT_MAX_DEPTH", "count"),
+    "result_max_items": _Limit("BFF_RESULT_MAX_ITEMS", "count"),
+    "call_timeout_seconds": _Limit("BFF_CALL_TIMEOUT_SECONDS", "seconds"),
+    "stream_max_bytes": _Limit("BFF_STREAM_MAX_BYTES", "bytes"),
+    "stream_max_items": _Limit("BFF_STREAM_MAX_ITEMS", "count"),
+    "stream_max_seconds": _Limit("BFF_STREAM_MAX_SECONDS", "seconds"),
+    "stream_idle_timeout_seconds": _Limit("BFF_STREAM_IDLE_TIMEOUT_SECONDS", "seconds"),
+    "stream_write_timeout_seconds": _Limit("BFF_STREAM_WRITE_TIMEOUT_SECONDS", "seconds"),
 }
 # Depth checks recurse, so an operator ceiling must stay well inside Python's
 # recursion limit.
@@ -69,7 +63,7 @@ def parse_limits(values: Mapping[str, Any], *, owner: str = "bff_limits") -> dic
 
 
 def parse_limit_ceilings(value: str | Mapping[str, Any] | None) -> dict[str, int | float]:
-    """Return every ceiling, using the built-in value where none is configured."""
+    """Return the ceilings the operator configured; the rest stay at the global value."""
     if isinstance(value, str):
         try:
             value = json.loads(value) if value.strip() else {}
@@ -82,16 +76,13 @@ def parse_limit_ceilings(value: str | Mapping[str, Any] | None) -> dict[str, int
     for name, ceiling in configured.items():
         if name.endswith("_max_depth") and ceiling > _MAX_DEPTH_CEILING:
             raise ValueError(f"bff_limit_ceilings {name} cannot exceed {_MAX_DEPTH_CEILING}")
-    return {name: limit.ceiling for name, limit in LIMITS.items()} | configured
+    return configured
 
 
 def canonical_limit_ceilings(value: str | Mapping[str, Any] | None) -> str:
     """Return configured ceilings as stable JSON, or an empty string."""
-    if isinstance(value, str):
-        parse_limit_ceilings(value)
-        value = json.loads(value) if value.strip() else {}
-    parse_limit_ceilings(value)
-    return json.dumps(parse_limits(value), sort_keys=True) if value else ""
+    configured = parse_limit_ceilings(value)
+    return json.dumps(configured, sort_keys=True) if configured else ""
 
 
 @dataclass(frozen=True)
@@ -128,8 +119,11 @@ class LimitPolicy:
 
     def ceiling(self, name: str) -> int | float:
         current = self._global_value(LIMITS[name].setting)
-        # A ceiling never invalidates the deployment's own global value.
-        return current if self.lower_only else max(current, self._ceilings[name])
+        if self.lower_only:
+            return current
+        # Raising a limit is an operator opt-in, and a ceiling never invalidates
+        # the deployment's own global value.
+        return max(current, self._ceilings.get(name, current))
 
     def violations(self, operation: Mapping[str, Any]) -> list[str]:
         """Describe each declared limit above its ceiling."""

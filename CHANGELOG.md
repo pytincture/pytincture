@@ -9,10 +9,12 @@ set when a release is published.
   URL has a query or fragment, and when a replay-proof refill is what finds the
   session expired (#425).
 - Add `@bff_limits` to override BFF result, request-shape, call-timeout and
-  stream limits per class or method. Deployments bound it with
-  `BFF_LIMIT_CEILINGS`; live microapps can only lower limits (#428).
-- Let generated Pyodide proxies wait longer than 35 seconds when the server
-  timeout is longer, including when it is raised globally.
+  stream limits per class or method. Methods can lower limits; raising one
+  requires a `BFF_LIMIT_CEILINGS` entry. Live microapps can only lower limits
+  (#428).
+- Let generated Pyodide, compiled and MicroPython clients wait longer than 35
+  seconds when the server timeout is longer. Pages supply the deployment's
+  timeouts at load, so prebuilt clients follow changes without a rebuild.
 
 ## 1.0.4 (unreleased)
 

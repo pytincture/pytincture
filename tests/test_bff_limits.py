@@ -1,4 +1,3 @@
-import ast
 import asyncio
 import sys
 import textwrap
@@ -9,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from pytincture import PytinctureConfig, create_app
+from pytincture.backend import bff
 from pytincture.backend.bff import BFFRegistry, LIMIT_EXCEEDS_CEILING
 from pytincture.backend.bff_manifest import build_bff_manifest
 from pytincture.backend.limit_overrides import (
@@ -18,9 +18,16 @@ from pytincture.backend.limit_overrides import (
     parse_limit_ceilings,
     parse_limits,
 )
+from pytincture.browser_build import _bff_stub
 from pytincture.dataclass import bff_limits, generate_stub_classes, get_bff_manifest
+from pytincture.microapps.browser_wheel import _BRIDGE
 
 MIB = 1024 * 1024
+# Raising a limit is opt-in, so tests that raise one set ceilings explicitly.
+HIGH = {
+    "request_max_depth": 64, "request_max_items": 1000, "result_max_bytes": "1MiB",
+    "result_max_depth": 64, "call_timeout_seconds": 60, "stream_max_items": 1000,
+}
 HEADER = "from pytincture.dataclass import backend_for_frontend, bff_limits, bff_stream\n"
 
 
@@ -130,17 +137,11 @@ def test_decorator_leaves_the_target_unchanged():
 # Ceilings -------------------------------------------------------------------
 
 
-def test_builtin_ceilings_are_multiples_of_the_typed_defaults():
-    defaults = PytinctureConfig()
-    for name, limit in LIMITS.items():
-        factor = 2 if name.endswith("_depth") else 4
-        assert limit.ceiling == factor * getattr(defaults, limit.setting.lower()), name
-
-
-def test_configured_ceilings_overlay_builtin_ones():
-    ceilings = parse_limit_ceilings('{"result_max_bytes": "500MiB"}')
-    assert ceilings["result_max_bytes"] == 500 * MIB
-    assert ceilings["result_max_items"] == LIMITS["result_max_items"].ceiling
+def test_only_configured_ceilings_are_returned():
+    assert parse_limit_ceilings(None) == parse_limit_ceilings("") == {}
+    assert parse_limit_ceilings('{"result_max_bytes": "500MiB"}') == {
+        "result_max_bytes": 500 * MIB,
+    }
     config = PytinctureConfig(bff_limit_ceilings={"result_max_bytes": "500MiB"})
     again = PytinctureConfig.from_env(config.to_environ())
     assert again.bff_limit_ceilings == config.bff_limit_ceilings
@@ -154,6 +155,17 @@ def test_configured_ceilings_overlay_builtin_ones():
 def test_invalid_ceilings_fail_configuration(value):
     with pytest.raises(ValueError):
         PytinctureConfig(bff_limit_ceilings=value)
+
+
+def test_missing_ceilings_follow_the_current_global_value():
+    values = {limit.setting: 10 for limit in LIMITS.values()}
+    policy = LimitPolicy(values.__getitem__, {"result_max_bytes": 40})
+    assert policy.violations({"limits": {"result_max_bytes": 40}}) == []
+    for name in LIMITS.keys() - {"result_max_bytes"}:
+        assert policy.violations({"limits": {name: 10}}) == []
+        assert len(policy.violations({"limits": {name: 11}})) == 1, name
+    values["BFF_RESULT_MAX_ITEMS"] = 11
+    assert policy.violations({"limits": {"result_max_items": 11}}) == []
 
 
 def test_policy_bounds():
@@ -191,8 +203,8 @@ def test_startup_lists_every_violation(tmp_path):
         with client(tmp_path):
             pass
     message = str(caught.value)
-    assert "demo.py:Demo.big: result_max_bytes=210763776 exceeds 209715200" in message
-    assert "demo.py:Demo.big: call_timeout_seconds=121.0 exceeds 120.0" in message
+    assert "demo.py:Demo.big: result_max_bytes=210763776 exceeds 52428800" in message
+    assert "demo.py:Demo.big: call_timeout_seconds=121.0 exceeds 30" in message
 
 
 def test_operator_ceiling_allows_the_same_declaration(tmp_path):
@@ -200,6 +212,37 @@ def test_operator_ceiling_allows_the_same_declaration(tmp_path):
     ceilings = {"result_max_bytes": "1GiB", "call_timeout_seconds": 300}
     with client(tmp_path, bff_limit_ceilings=ceilings) as http:
         assert call(http, "big").json() == 1
+
+
+def test_one_configured_ceiling_does_not_opt_in_to_others(tmp_path):
+    write(tmp_path, OVER)
+    with pytest.raises(RuntimeError) as caught:
+        with client(tmp_path, bff_limit_ceilings={"result_max_bytes": "1GiB"}):
+            pass
+    assert "call_timeout_seconds" in str(caught.value)
+    assert "result_max_bytes" not in str(caught.value)
+
+
+@pytest.mark.parametrize("prebuilt", [False, True])
+def test_startup_reads_each_source_once(tmp_path, monkeypatch, prebuilt):
+    root = tmp_path / "app"
+    root.mkdir()
+    write(root, OVER)
+    config = {"bff_limit_ceilings": {"result_max_bytes": "1GiB", "call_timeout_seconds": 300}}
+    if prebuilt:
+        config["bff_prebuilt_manifest"] = str(build_bff_manifest(root, tmp_path / "bff.json"))
+    reads = []
+    original = bff.read_contained_file
+
+    def tracked(base, name, **kwargs):
+        reads.append(name)
+        return original(base, name, **kwargs)
+
+    application = client(root, **config)  # Creating the app scans once already.
+    monkeypatch.setattr(bff, "read_contained_file", tracked)
+    with application:
+        pass
+    assert reads == ["demo.py"]
 
 
 def test_reload_rejects_only_the_offending_file_until_fixed(tmp_path):
@@ -221,7 +264,7 @@ def test_reload_rejects_only_the_offending_file_until_fixed(tmp_path):
 
     with client(tmp_path) as http:
         assert (status(http, "One"), status(http, "Two")) == (200, 200)
-        write(tmp_path, body.format(name="One", items=4_000_001), "one.py")
+        write(tmp_path, body.format(name="One", items=1_000_001), "one.py")
         assert (status(http, "One"), status(http, "Two")) == (404, 200)
         backend = http.app.state.pytincture_backend
         assert backend.BFF_REGISTRY_FAILURES == {"one.py": LIMIT_EXCEEDS_CEILING}
@@ -281,7 +324,7 @@ def test_result_limits_are_raised_and_lowered_per_method(tmp_path):
             def deep(self): return nested(36)
             def shallow(self): return nested(36)
     """)
-    with client(tmp_path, bff_result_max_bytes=100) as http:
+    with client(tmp_path, bff_result_max_bytes=100, bff_limit_ceilings=HIGH) as http:
         assert call(http, "default").status_code == 413
         for name in ("raised", "raised_response", "raised_pages", "deep"):
             assert call(http, name).status_code == 200, name
@@ -305,7 +348,7 @@ def test_class_limits_are_enforced_and_method_limits_win(tmp_path):
             @bff_limits(result_max_bytes=50)
             def narrower(self): return "x" * 200
     """)
-    with client(tmp_path, bff_result_max_bytes=100) as http:
+    with client(tmp_path, bff_result_max_bytes=100, bff_limit_ceilings=HIGH) as http:
         assert call(http, "inherits").status_code == 200
         assert call(http, "narrower").headers["x-pytincture-limit-value"] == "50"
 
@@ -321,7 +364,7 @@ def test_request_shape_limits(tmp_path):
             @bff_limits(request_max_items=4)
             def lowered(self, value): return 1
     """)
-    with client(tmp_path, bff_request_max_items=10, bff_request_max_depth=8) as http:
+    with client(tmp_path, bff_request_max_items=10, bff_request_max_depth=8, bff_limit_ceilings=HIGH) as http:
         wide, deep = list(range(20)), 1
         for _ in range(20):
             deep = [deep]
@@ -363,7 +406,7 @@ def test_call_timeouts(tmp_path, mode):
             async def lowered(self): await asyncio.sleep(0.4); return 1
     """)
     with client(
-        tmp_path, bff_call_timeout_seconds=0.5, bff_async_execution_mode=mode
+        tmp_path, bff_limit_ceilings=HIGH, bff_call_timeout_seconds=0.5, bff_async_execution_mode=mode
     ) as http:
         assert call(http, "default").status_code == 504
         assert call(http, "raised").status_code == 200
@@ -411,7 +454,7 @@ def test_stream_limits(tmp_path):
     def lines(http, name):
         return call(http, name).text.split()
 
-    with client(tmp_path, bff_stream_max_items=4) as http:
+    with client(tmp_path, bff_stream_max_items=4, bff_limit_ceilings=HIGH) as http:
         assert len(lines(http, "default")) == 4
         assert len(lines(http, "raised")) == 6
         assert len(lines(http, "lowered")) == 2
@@ -436,7 +479,7 @@ def test_isolated_mode_applies_declared_result_limits(tmp_path):
             def slow(self): time.sleep(30)
     """)
     with client(
-        tmp_path, bff_execution_mode="isolated-process", bff_result_max_bytes=1000,
+        tmp_path, bff_limit_ceilings=HIGH, bff_execution_mode="isolated-process", bff_result_max_bytes=1000,
     ) as http:
         assert call(http, "default").headers["x-pytincture-limit-value"] == "1000"
         raised = call(http, "raised")
@@ -489,64 +532,139 @@ def stub(tmp_path, monkeypatch):
     )
 
 
-def timeouts(source):
-    cls = next(n for n in ast.parse(source).body if isinstance(n, ast.ClassDef) and n.name == "Demo")
-    values = {
-        n.targets[0].id: ast.literal_eval(n.value)
-        for n in cls.body
-        if isinstance(n, ast.Assign) and n.targets[0].id.startswith("_pytincture_browser")
-    }
-    return values["_pytincture_browser_timeout"], {
-        url.rsplit("/", 1)[1]: value
-        for url, value in values["_pytincture_browser_timeouts"].items()
-    }
+class _Proxy:
+    """Run generated Pyodide proxies against a fake page."""
+
+    def __init__(self, monkeypatch, source, page=None):
+        window = types.SimpleNamespace(location=types.SimpleNamespace(href="https://h/demo"))
+        if page is not None:
+            setattr(window, "__pytinctureBffTimeouts", types.SimpleNamespace(**page))
+        js = types.ModuleType("js")
+        js.AbortController = types.SimpleNamespace(
+            new=lambda: types.SimpleNamespace(signal=None, abort=lambda: None)
+        )
+        js.window = window
+        js.document = types.SimpleNamespace(cookie="")
+        js.XMLHttpRequest = object
+        ffi = types.ModuleType("pyodide.ffi")
+        ffi.to_js = lambda value, **_kwargs: value
+        for name, module in (("js", js), ("pyodide", types.ModuleType("pyodide")), ("pyodide.ffi", ffi)):
+            monkeypatch.setitem(sys.modules, name, module)
+        namespace = {}
+        exec(compile(source, "stub", "exec"), namespace)
+        self.js, self.demo, self.namespace = js, namespace["Demo"](), namespace
+
+    def waits(self):
+        return {
+            name: self.demo._pytincture_wait_seconds(f"/demo/classcall/demo.py/Demo/{name}")
+            for name in ("plain", "slow", "quick", "rows")
+        }
 
 
 def test_proxies_outwait_the_server(tmp_path, monkeypatch):
     monkeypatch.delenv("BFF_CALL_TIMEOUT_SECONDS", raising=False)
-    assert timeouts(stub(tmp_path, monkeypatch)) == (35.0, {"slow": 105.0, "rows": 95.0})
+    proxy = _Proxy(monkeypatch, stub(tmp_path, monkeypatch))
+    assert proxy.waits() == {"plain": 35.0, "slow": 105.0, "quick": 35.0, "rows": 95.0}
+    assert proxy.demo._pytincture_wait_seconds() == 35.0
 
 
-def test_proxies_follow_a_raised_global_timeout(tmp_path, monkeypatch):
+def test_prebuilt_proxies_follow_the_page_instead_of_the_build(tmp_path, monkeypatch):
     monkeypatch.setenv("BFF_CALL_TIMEOUT_SECONDS", "60")
-    default, overrides = timeouts(stub(tmp_path, monkeypatch))
-    assert default == 65.0
-    assert overrides == {"slow": 105.0, "quick": 35.0, "rows": 95.0}
+    source = stub(tmp_path, monkeypatch)
+    # Standalone pages supply nothing, so the build's own value applies.
+    assert _Proxy(monkeypatch, source).waits()["plain"] == 65.0
+    raised = _Proxy(monkeypatch, source, {"callSeconds": 120, "streamIdleSeconds": 200})
+    # A declared limit still wins, except where it was left to the deployment.
+    assert raised.waits() == {"plain": 125.0, "slow": 105.0, "quick": 35.0, "rows": 125.0}
+    lowered = _Proxy(monkeypatch, source, {"callSeconds": 40, "streamIdleSeconds": 10})
+    assert lowered.waits()["plain"] == 45.0
+
+
+@pytest.mark.parametrize("value", [None, "x", 0, -1, float("nan"), float("inf")])
+def test_invalid_page_timeouts_fall_back_to_the_build(tmp_path, monkeypatch, value):
+    monkeypatch.delenv("BFF_CALL_TIMEOUT_SECONDS", raising=False)
+    page = {"callSeconds": value, "streamIdleSeconds": value}
+    waits = _Proxy(monkeypatch, stub(tmp_path, monkeypatch), page).waits()
+    assert waits == {"plain": 35.0, "slow": 105.0, "quick": 35.0, "rows": 95.0}
+
+
+def test_undeclared_streams_follow_the_page_idle_timeout(tmp_path, monkeypatch):
+    path = write(tmp_path, """
+        @backend_for_frontend
+        class Demo:
+            @bff_stream()
+            async def rows(self): yield 1
+    """)
+    monkeypatch.setenv("MODULES_PATH", str(tmp_path))
+    source = generate_stub_classes(str(path), "example.com", "https", application="demo")
+    proxy = _Proxy(monkeypatch, source, {"callSeconds": 30, "streamIdleSeconds": 90})
+    assert proxy.waits()["rows"] == 95.0
+
+
+def test_page_supplies_the_current_deployment_timeouts(tmp_path):
+    (tmp_path / "demo.py").write_text("from dhxpyt.layout import MainWindow\nclass Demo(MainWindow): pass\n")
+    with client(tmp_path, bff_call_timeout_seconds=90, bff_stream_idle_timeout_seconds=45) as http:
+        page = http.get("/demo/")
+    assert page.status_code == 200, page.text
+    assert 'bffTimeouts: {"callSeconds":90.0,"streamIdleSeconds":45.0}' in page.text
+
+
+def test_compiled_clients_forward_only_declared_call_timeouts(tmp_path, monkeypatch):
+    calls = []
+
+    async def request(*args):
+        calls.append(args)
+        return "1"
+
+    stream = types.ModuleType("_pytincture_bff")
+    stream.Stream = object
+    monkeypatch.setitem(sys.modules, "js", types.SimpleNamespace(pytinctureBrowserBff=request))
+    monkeypatch.setitem(sys.modules, "_pytincture_bff", stream)
+    namespace = {}
+    exec(_bff_stub("demo.py", HEADER + textwrap.dedent(STUB_SOURCE)), namespace)
+    demo = namespace["Demo"]()
+    asyncio.run(demo.plain())
+    asyncio.run(demo.slow())
+    assert calls == [
+        ("demo", "Demo", "plain", "{}"),
+        ("demo", "Demo", "slow", "{}", "POST", 100.0),
+    ]
+
+
+def test_generated_microapp_bridge_accepts_declared_timeouts():
+    namespace = {}
+    exec(_BRIDGE.replace("ENVELOPES", "()"), namespace)
+
+    async def call_bff(*args):
+        return args[2]
+
+    namespace["bind"](types.SimpleNamespace(callBff=call_bff))
+    result = asyncio.run(namespace["pytinctureBrowserBff"]("demo", "Demo", "slow", "{}", "POST", 100.0))
+    assert result == '"slow"'
 
 
 def test_proxy_uses_the_method_timeout_for_its_request(tmp_path, monkeypatch):
-    source = stub(tmp_path, monkeypatch)
-    js = types.ModuleType("js")
-    js.AbortController = types.SimpleNamespace(
-        new=lambda: types.SimpleNamespace(signal=None, abort=lambda: None)
-    )
+    proxy = _Proxy(monkeypatch, stub(tmp_path, monkeypatch))
+    used = []
+
+    async def wait_for(awaitable, timeout):
+        used.append(timeout)
+        return await awaitable
 
     async def fetch(_url, _options):
-        await asyncio.sleep(0.3)
         async def text():
             return "1"
         return types.SimpleNamespace(
             status=200, headers=types.SimpleNamespace(get=lambda _name: None), text=text
         )
 
-    js.fetch = fetch
-    js.window = types.SimpleNamespace(location=types.SimpleNamespace(href="https://h/demo"))
-    js.document = types.SimpleNamespace(cookie="")
-    js.XMLHttpRequest = object
-    ffi = types.ModuleType("pyodide.ffi")
-    ffi.to_js = lambda value, **_kwargs: value
-    for name, module in (("js", js), ("pyodide", types.ModuleType("pyodide")), ("pyodide.ffi", ffi)):
-        monkeypatch.setitem(sys.modules, name, module)
-    namespace = {}
-    exec(compile(source, "stub", "exec"), namespace)
-    demo = namespace["Demo"]()
-    # Shrink the default so only methods with their own timeout survive.
-    demo._pytincture_browser_timeout = 0.05
-    assert asyncio.run(demo.slow()) == 1
-    started = time.monotonic()
-    with pytest.raises(asyncio.TimeoutError):
-        asyncio.run(demo.plain())
-    assert time.monotonic() - started < 0.3
+    proxy.namespace["asyncio"] = types.SimpleNamespace(wait_for=wait_for)
+    proxy.js.fetch = fetch
+    assert asyncio.run(proxy.demo.slow()) == 1
+    assert used == [105.0, 105.0]  # Headers, then body.
+    used.clear()
+    assert asyncio.run(proxy.demo.plain()) == 1
+    assert used == [35.0, 35.0]
 
 
 # Microapps ------------------------------------------------------------------
