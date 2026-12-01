@@ -3,6 +3,12 @@
 This project follows semantic versioning from 1.0. Dates and final entries are
 set when a release is published.
 
+## Unreleased
+
+- Send an expired browser session to the application login page when the page
+  URL has a query or fragment, and when a replay-proof refill is what finds the
+  session expired (#425).
+
 ## 1.0.4 (unreleased)
 
 - Add a trusted microapp browser-wheel build step using the existing static BFF
