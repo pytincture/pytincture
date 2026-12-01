@@ -51,6 +51,7 @@ config = PytinctureConfig(
     saml_idp_x509_cert=idp_certificate,
     session_secret="pytincture-saml-acceptance-session-secret-0123456789",
     session_https_only=False,
+    bff_limit_ceilings={"call_timeout_seconds": 60},
     environment={
         "ALLOWED_EMAILS": "saml@example.com",
         "PYTINCTURE_BROWSER_FILES": '["dynamic_module.py", "e2e.css"]',
