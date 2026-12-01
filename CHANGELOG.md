@@ -5,6 +5,9 @@ set when a release is published.
 
 ## Unreleased
 
+- Send an expired browser session to the application login page when the page
+  URL has a query or fragment, and when a replay-proof refill is what finds the
+  session expired (#425).
 - Add `@bff_limits` to override BFF result, request-shape, call-timeout and
   stream limits per class or method. Deployments bound it with
   `BFF_LIMIT_CEILINGS`; live microapps can only lower limits (#428).
