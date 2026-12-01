@@ -8,6 +8,9 @@ set when a release is published.
 - Send an expired browser session to the application login page when the page
   URL has a query or fragment, and when a replay-proof refill is what finds the
   session expired (#425).
+- Keep replay-proof refills working for the whole authenticated session. The
+  browser capsule expired after the idle lifetime even while the session was
+  still being extended by activity (#425).
 - Add `@bff_limits` to override BFF result, request-shape, call-timeout and
   stream limits per class or method. Methods can lower limits; raising one
   requires a `BFF_LIMIT_CEILINGS` entry. Live microapps can only lower limits
