@@ -118,6 +118,10 @@ protection is enabled, generated stubs additionally carry
 `X-Pytincture-BFF-Token`; rejected or expired proofs return `409` with
 `X-Pytincture-Replay: rejected` and the stub may refill and retry once.
 
+The capsule that authorizes a refill is bound to one session and lasts until
+that session's absolute lifetime ends. Each refill also requires the live
+session, so idle expiry, logout and SAML expiry still end refills earlier.
+
 Replay proofs are disabled by default. When enabled, refill admission is
 bounded independently per signed session, direct network peer, and worker.
 Those three checks commit atomically: a denial at any scope consumes no quota
