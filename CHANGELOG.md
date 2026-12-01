@@ -3,6 +3,12 @@
 This project follows semantic versioning from 1.0. Dates and final entries are
 set when a release is published.
 
+## Unreleased
+
+- Keep replay-proof refills working for the whole authenticated session. The
+  browser capsule expired after the idle lifetime even while the session was
+  still being extended by activity (#425).
+
 ## 1.0.4 (unreleased)
 
 - Add a trusted microapp browser-wheel build step using the existing static BFF

@@ -898,6 +898,92 @@ def _prepare_bff_replay_refill(fresh_client, monkeypatch, dummy_module):
     }
 
 
+def test_bff_replay_capsule_lasts_as_long_as_an_active_session(
+    fresh_client, monkeypatch, dummy_module
+):
+    import pytincture.backend.app as backend_app
+
+    headers = _prepare_bff_replay_refill(fresh_client, monkeypatch, dummy_module)
+    issued_at = _decode_session_cookie(fresh_client, backend_app.SAML_SECRET_KEY)[
+        "auth_issued_at"
+    ]
+    now = [issued_at]
+    monkeypatch.setattr(backend_app.time, "time", lambda: now[0])
+    idle = backend_app.AUTH_SESSION_MAX_AGE_SECONDS
+    absolute = backend_app.AUTH_SESSION_ABSOLUTE_MAX_AGE_SECONDS
+    assert idle < absolute
+
+    # Activity keeps the session, and so the capsule, past the idle lifetime.
+    step = idle // 2
+    for elapsed in (*range(0, absolute, step), absolute - 1):
+        now[0] = issued_at + elapsed
+        refill = fresh_client.post("/_pytincture/state", headers=headers)
+        assert refill.status_code == 200, (elapsed, refill.text)
+
+    now[0] = issued_at + absolute + 1
+    assert fresh_client.post("/_pytincture/state", headers=headers).status_code == 401
+
+
+def test_bff_replay_capsule_still_ends_with_an_idle_session(
+    fresh_client, monkeypatch, dummy_module
+):
+    import pytincture.backend.app as backend_app
+
+    headers = _prepare_bff_replay_refill(fresh_client, monkeypatch, dummy_module)
+    cookie = fresh_client.cookies[_SESSION_COOKIE]
+    issued_at = _decode_session_cookie(fresh_client, backend_app.SAML_SECRET_KEY)[
+        "auth_issued_at"
+    ]
+    monkeypatch.setattr(
+        backend_app.time,
+        "time",
+        lambda: issued_at + backend_app.AUTH_SESSION_MAX_AGE_SECONDS + 5,
+    )
+    # Present the idle cookie explicitly; a client may ignore its Max-Age.
+    fresh_client.cookies.clear()
+    response = fresh_client.post(
+        "/_pytincture/state",
+        headers={**headers, "Cookie": f"{_SESSION_COOKIE}={cookie}"},
+    )
+    assert response.status_code == 401
+
+
+def test_bff_replay_capsule_stays_bound_to_one_session(
+    fresh_client, monkeypatch, dummy_module
+):
+    import pytincture.backend.app as backend_app
+
+    headers = _prepare_bff_replay_refill(fresh_client, monkeypatch, dummy_module)
+    assert _password_login(
+        fresh_client,
+        application="example",
+        email="person@example.com",
+        password="local",
+        follow_redirects=False,
+    ).status_code == 303
+    response = fresh_client.post(
+        "/_pytincture/state",
+        headers={**headers, **_csrf_headers(fresh_client)},
+    )
+    assert response.status_code == 409
+
+
+def test_bff_replay_capsule_rejects_its_own_expiry(
+    fresh_client, monkeypatch, dummy_module
+):
+    import pytincture.backend.app as backend_app
+
+    monkeypatch.setattr(backend_app, "AUTH_SESSION_ABSOLUTE_MAX_AGE_SECONDS", 60)
+    headers = _prepare_bff_replay_refill(fresh_client, monkeypatch, dummy_module)
+    monkeypatch.setattr(backend_app, "AUTH_SESSION_ABSOLUTE_MAX_AGE_SECONDS", 86400)
+    issued_at = _decode_session_cookie(fresh_client, backend_app.SAML_SECRET_KEY)[
+        "auth_issued_at"
+    ]
+    monkeypatch.setattr(backend_app.time, "time", lambda: issued_at + 61)
+    response = fresh_client.post("/_pytincture/state", headers=headers)
+    assert response.status_code == 409
+
+
 @pytest.mark.parametrize(
     "limiter_name",
     (

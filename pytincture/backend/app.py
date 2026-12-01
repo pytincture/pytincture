@@ -2941,7 +2941,12 @@ def _register_bff_replay_client(request: Request, user: Any) -> Optional[Dict[st
     if session_id is None:
         return None
     key = secrets.token_bytes(32)
-    expires_at = time.time() + AUTH_SESSION_MAX_AGE_SECONDS
+    # The capsule cannot slide with the session cookie, so bound it by the
+    # session's hard end. Refills still require the live, matching session.
+    issued_at = request.session.get("auth_issued_at")
+    if not isinstance(issued_at, (int, float)):
+        issued_at = time.time()
+    expires_at = issued_at + AUTH_SESSION_ABSOLUTE_MAX_AGE_SECONDS
     descriptor = json.dumps(
         {
             "session_id": session_id,
