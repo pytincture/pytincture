@@ -18,6 +18,7 @@ from typing import Dict, Any, Mapping
 from pytincture import get_modules_path
 from pytincture.configuration import get_runtime_env
 from pytincture.bff_docs import AnnotationSchemas, operation_spec
+from pytincture.backend.limit_overrides import parse_limits
 
 # Global set to track BFF endpoints
 bff_routes: Dict[str, Dict] = {}
@@ -30,6 +31,7 @@ _PYTINCTURE_DECORATOR_MODULES = frozenset({"pytincture", "pytincture.dataclass"}
 _PYTINCTURE_DECORATORS = frozenset({
     "backend_for_frontend",
     "bff_http_methods",
+    "bff_limits",
     "bff_policy",
     "bff_stream",
     "bff_external",
@@ -435,6 +437,25 @@ def bff_http_methods(*methods: str):
     return _apply
 
 
+def bff_limits(**limits):
+    """Override global BFF limits for one method, or for a class by default.
+
+    Method values take priority over class values, which take priority over the
+    service settings. Values must be literals: sizes are integers or strings
+    such as ``"200MiB"``. The deployment's ceilings bound every value.
+
+    The static manifest is authoritative, so nothing is attached to the target.
+    """
+    parse_limits(limits)
+    if not limits:
+        raise ValueError("bff_limits requires at least one limit")
+
+    def _apply(target):
+        return target
+
+    return _apply
+
+
 def _literal_keyword_metadata(
     decorators: list[ast.expr],
     *,
@@ -492,6 +513,29 @@ def _declared_http_methods(
             )
         return methods
     return ("POST",)
+
+
+def _declared_limits(
+    decorators: list[ast.expr],
+    *,
+    bindings: _DecoratorBindings,
+) -> dict[str, int | float]:
+    matched = [
+        decorator
+        for decorator in decorators
+        if _decorator_matches(
+            decorator, decorator_name="bff_limits", bindings=bindings
+        )[0]
+    ]
+    if not matched:
+        return {}
+    if len(matched) > 1:
+        raise ValueError("bff_limits may be declared once per class or method")
+    if not isinstance(matched[0], ast.Call) or matched[0].args or not matched[0].keywords:
+        raise ValueError("bff_limits requires keyword limits")
+    return parse_limits(_literal_keyword_metadata(
+        matched, decorator_name="bff_limits", bindings=bindings
+    ))
 
 
 def _declared_stream(
@@ -638,6 +682,9 @@ def get_bff_manifest(
             decorator_name="bff_policy",
             bindings=class_bindings,
         )
+        class_limits = _declared_limits(
+            class_node.decorator_list, bindings=class_bindings
+        )
         class_definition = _definition_identity(class_node)
         member_bindings = _binding_snapshots(class_node.body, class_bindings)
         for member in class_node.body:
@@ -667,12 +714,17 @@ def get_bff_manifest(
                     member.decorator_list,
                     bindings=member_bindings[id(member)],
                 )
+                limits = {**class_limits, **_declared_limits(
+                    member.decorator_list,
+                    bindings=member_bindings[id(member)],
+                )}
                 if "GET" in http_methods and parameters:
                     raise ValueError(
                         "GET BFF operations must be parameterless and read-only"
                     )
                 manifest[(class_node.name, member.name)] = {
                     "policy": {**class_policy, **method_policy},
+                    "limits": limits,
                     "http_methods": http_methods,
                     "kind": "method",
                     "external": external,
@@ -692,6 +744,7 @@ def get_bff_manifest(
                     if isinstance(target, ast.Name) and not target.id.startswith("_"):
                         manifest[(class_node.name, target.id)] = {
                             "policy": dict(class_policy),
+                            "limits": dict(class_limits),
                             "http_methods": ("GET",),
                             "kind": "attribute",
                             "_class_definition": class_definition,
@@ -1453,6 +1506,10 @@ def generate_stub_classes(
     replay_key = tuple((replay_client or {}).get("key", b""))
     replay_low_watermark = int(get_runtime_env("BFF_REPLAY_TOKEN_LOW_WATERMARK", "3"))
     replay_state_url = "/_pytincture/state"
+    call_timeout = float(get_runtime_env("BFF_CALL_TIMEOUT_SECONDS", "30"))
+    stream_idle_timeout = float(get_runtime_env("BFF_STREAM_IDLE_TIMEOUT_SECONDS", "30"))
+    # The browser must outwait the server so the typed server error arrives.
+    default_browser_timeout = max(35.0, call_timeout + 5.0)
 
     decorated_class_nodes = [
         node for node in class_nodes
@@ -1547,7 +1604,30 @@ class PytinctureBFFError(RuntimeError):
             stub_class_code += "    _pytincture_replay_pool = []\n"
             stub_class_code += "    _pytincture_replay_refill_task = None\n"
             stub_class_code += "    _pytincture_sync_warning_emitted = False\n"
-            stub_class_code += "    _pytincture_browser_timeout = 35.0\n"
+            stub_class_code += f"    _pytincture_browser_timeout = {default_browser_timeout!r}\n"
+            class_limits = _declared_limits(
+                class_node.decorator_list, bindings=class_bindings
+            )
+            browser_timeouts = {}
+            for node in class_node.body:
+                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or node.name.startswith("_"):
+                    continue
+                limits = {**class_limits, **_declared_limits(
+                    node.decorator_list, bindings=member_bindings[id(node)]
+                )}
+                longest = limits.get("call_timeout_seconds", call_timeout)
+                if _declared_stream(
+                    node.decorator_list, bindings=member_bindings[id(node)]
+                )["enabled"]:
+                    # Stream reads also wait for the gap between two items.
+                    longest = max(longest, limits.get(
+                        "stream_idle_timeout_seconds", stream_idle_timeout
+                    ))
+                browser_timeout = max(35.0, longest + 5.0)
+                if browser_timeout != default_browser_timeout:
+                    url = f"{application_prefix}/classcall/{file_identifier}/{class_name}/{node.name}"
+                    browser_timeouts[url] = browser_timeout
+            stub_class_code += f"    _pytincture_browser_timeouts = {browser_timeouts!r}\n"
             stub_class_code += "    def _bff_operation(self, url):\n"
             stub_class_code += "        method_name = str(url).rstrip('/').rsplit('/', 1)[-1]\n"
             stub_class_code += "        return f'{self.__class__.__name__}.{method_name}'\n"
@@ -1599,8 +1679,8 @@ class PytinctureBFFError(RuntimeError):
             stub_class_code += "        if not tokens:\n"
             stub_class_code += "            raise RuntimeError('Browser state refresh returned no tokens')\n"
             stub_class_code += "        self._pytincture_replay_pool.extend(tokens)\n"
-            stub_class_code += "    async def _await_bff(self, awaitable):\n"
-            stub_class_code += "        return await asyncio.wait_for(awaitable, timeout=self._pytincture_browser_timeout)\n"
+            stub_class_code += "    async def _await_bff(self, awaitable, url=None):\n"
+            stub_class_code += "        return await asyncio.wait_for(awaitable, timeout=self._pytincture_browser_timeouts.get(url, self._pytincture_browser_timeout))\n"
             stub_class_code += "    def _abort_bff_request(self, controller):\n"
             stub_class_code += "        try:\n"
             stub_class_code += "            controller.abort()\n"
@@ -1727,7 +1807,7 @@ class PytinctureBFFError(RuntimeError):
             stub_class_code += f"            options['body'] = json.dumps(payload, allow_nan=False)\n"
             stub_class_code += "        options['signal'] = controller.signal\n"
             stub_class_code += "        try:\n"
-            stub_class_code += f"            response = await self._await_bff(fetch(url, to_js(options)))\n"
+            stub_class_code += f"            response = await self._await_bff(fetch(url, to_js(options)), url)\n"
             stub_class_code += "            if _replay_retry and response.status == 409 and response.headers.get('X-Pytincture-Replay') == 'rejected':\n"
             stub_class_code += "                self._pytincture_replay_pool.clear()\n"
             stub_class_code += "                self._abort_bff_request(controller)\n"
@@ -1739,7 +1819,7 @@ class PytinctureBFFError(RuntimeError):
             stub_class_code += f"                return 'null'\n"
             stub_class_code += "            self._raise_for_bff_status(response.status, url, response.headers.get('X-Request-ID'), response.headers.get)\n"
             stub_class_code += "            self._schedule_pytincture_state_refill()\n"
-            stub_class_code += f"            return await self._await_bff(response.text())\n"
+            stub_class_code += f"            return await self._await_bff(response.text(), url)\n"
             stub_class_code += "        finally:\n"
             stub_class_code += "            self._abort_bff_request(controller)\n"
 
@@ -1773,7 +1853,7 @@ class PytinctureBFFError(RuntimeError):
                 stub_class_code += f"            options['body'] = json.dumps(body_payload, allow_nan=False)\n"
                 stub_class_code += "        options['signal'] = controller.signal\n"
                 stub_class_code += "        try:\n"
-                stub_class_code += f"            response = await self._await_bff(fetch(url, to_js(options)))\n"
+                stub_class_code += f"            response = await self._await_bff(fetch(url, to_js(options)), url)\n"
                 stub_class_code += "            if _replay_retry and response.status == 409 and response.headers.get('X-Pytincture-Replay') == 'rejected':\n"
                 stub_class_code += "                self._pytincture_replay_pool.clear()\n"
                 stub_class_code += "                self._abort_bff_request(controller)\n"
@@ -1791,7 +1871,7 @@ class PytinctureBFFError(RuntimeError):
                 stub_class_code += f"            reader = response.body.getReader()\n"
                 stub_class_code += f"            decoder = TextDecoder.new()\n"
                 stub_class_code += f"            while True:\n"
-                stub_class_code += f"                chunk = await self._await_bff(reader.read())\n"
+                stub_class_code += f"                chunk = await self._await_bff(reader.read(), url)\n"
                 stub_class_code += f"                if chunk.done:\n"
                 stub_class_code += f"                    break\n"
                 stub_class_code += f"                text = decoder.decode(chunk.value, to_js({{'stream': True}}))\n"

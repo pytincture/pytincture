@@ -3,6 +3,14 @@
 This project follows semantic versioning from 1.0. Dates and final entries are
 set when a release is published.
 
+## Unreleased
+
+- Add `@bff_limits` to override BFF result, request-shape, call-timeout and
+  stream limits per class or method. Deployments bound it with
+  `BFF_LIMIT_CEILINGS`; live microapps can only lower limits (#428).
+- Let generated Pyodide proxies wait longer than 35 seconds when the server
+  timeout is longer, including when it is raised globally.
+
 ## 1.0.4 (unreleased)
 
 - Add a trusted microapp browser-wheel build step using the existing static BFF

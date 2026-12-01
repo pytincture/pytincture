@@ -356,6 +356,8 @@ The contract test checks every row in this table against the dataclass model.
 | `bff_result_max_bytes` | `BFF_RESULT_MAX_BYTES` | Maximum serialized bytes in one ordinary BFF result. |
 | `bff_result_max_depth` | `BFF_RESULT_MAX_DEPTH` | Maximum ordinary BFF result nesting depth. |
 | `bff_result_max_items` | `BFF_RESULT_MAX_ITEMS` | Maximum aggregate ordinary BFF result items. |
+| `bff_limit_ceilings` | `BFF_LIMIT_CEILINGS` | JSON object of maximum values @bff_limits may declare. Unset entries use built-in ceilings; a ceiling is never below the global value. |
+| `bff_limits_lower_only` | `BFF_LIMITS_LOWER_ONLY` | Allow @bff_limits only to lower global limits. Always enabled for live microapp workers. |
 | `bff_execution_mode` | `BFF_EXECUTION_MODE` | BFF execution mode: trusted-thread or isolated-process. |
 | `bff_cache_revalidation` | `BFF_CACHE_REVALIDATION` | Revalidate cached BFF registry and application-graph freshness before reuse (default true). Disable only for immutable code; restart after changes. Execution source verification and request/result protections remain enabled. |
 | `bff_prebuilt_manifest` | `PYTINCTURE_BFF_PREBUILT_MANIFEST` | Private deployment-owned BFF parse manifest. Source digests are verified before reuse; never accept a client-supplied artifact. |
@@ -507,6 +509,56 @@ or `False` on the class to override; `None` restores inheritance. The stricter
 `api_docs_scope="public"` and `api_docs_mode="disabled"` settings still win.
 This only changes documentation visibility; calling methods still requires the
 same session or scoped token permissions.
+
+## Per-method BFF limits
+
+`@bff_limits` overrides a global BFF limit for one method, or for a class by
+default. On a class, place it below `@backend_for_frontend`, which must stay
+outermost. Methods take priority over classes, and classes over the settings
+above. Values are literals: sizes are integers or strings with `B`, `KiB`,
+`MiB` or `GiB`. Expressions such as `200 * 1024 * 1024` are rejected because
+declarations are read without importing application code.
+
+A declaration can raise or lower a limit, up to a ceiling. Configure ceilings
+with `BFF_LIMIT_CEILINGS`, for example
+`{"result_max_bytes": "500MiB", "call_timeout_seconds": 300}`. Entries left out
+use the built-in ceiling. A ceiling below the global value has no effect.
+
+| Declared limit | Global setting | Built-in ceiling |
+| --- | --- | ---: |
+| `request_max_depth` | `BFF_REQUEST_MAX_DEPTH` | 64 |
+| `request_max_items` | `BFF_REQUEST_MAX_ITEMS` | 400000 |
+| `result_max_bytes` | `BFF_RESULT_MAX_BYTES` | 200 MiB |
+| `result_max_depth` | `BFF_RESULT_MAX_DEPTH` | 64 |
+| `result_max_items` | `BFF_RESULT_MAX_ITEMS` | 4000000 |
+| `call_timeout_seconds` | `BFF_CALL_TIMEOUT_SECONDS` | 120 |
+| `stream_max_bytes` | `BFF_STREAM_MAX_BYTES` | 200 MiB |
+| `stream_max_items` | `BFF_STREAM_MAX_ITEMS` | 4000000 |
+| `stream_max_seconds` | `BFF_STREAM_MAX_SECONDS` | 1200 |
+| `stream_idle_timeout_seconds` | `BFF_STREAM_IDLE_TIMEOUT_SECONDS` | 120 |
+| `stream_write_timeout_seconds` | `BFF_STREAM_WRITE_TIMEOUT_SECONDS` | 120 |
+
+Depth ceilings cannot be configured above 128. Request bytes, upload timeouts,
+concurrency and queues stay global.
+
+Startup fails and lists every declaration above its ceiling. If source changes
+while running, a file with such a declaration is rejected with
+`limit_exceeds_ceiling`. Like other rejected BFF source, it returns after it is
+corrected and the registry is rescanned.
+`BFF_LIMITS_LOWER_ONLY=true` makes the global value the ceiling. It is always on
+for live microapp workers, so a microapp release that raises a limit does not
+become ready. Lowering a host limit below an installed release's declaration
+stops that release's worker from starting, which also fails the manager's next
+start. This checks declarations; it does not sandbox microapp code.
+
+Ceilings apply to each call. With the default 32 concurrent calls per worker,
+200 MiB results can need more than 6 GiB, so size workers accordingly. In
+isolated mode a longer call timeout does not extend `BFF_ISOLATED_CPU_SECONDS`.
+
+Generated Pyodide proxies wait five seconds longer than the method's timeout
+(35 seconds at least). Prebuilt appcode uses the timeouts set when it is built.
+Compiled and MicroPython clients, and microapps, do not use these longer waits;
+compiled and MicroPython non-streaming calls still stop after 35 seconds.
 
 ## RC11 resource limits and diagnostics
 

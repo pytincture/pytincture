@@ -28,6 +28,7 @@
         "backend_for_frontend",
         "bff_http_methods",
         "bff_external",
+        "bff_limits",
         "bff_policy",
         "bff_stream"
       ]

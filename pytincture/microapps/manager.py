@@ -313,7 +313,9 @@ class LiveMicroappManager:
                 sys.executable, "-I", "-c", bootstrap,
                 stdin=asyncio.subprocess.PIPE, stdout=log, stderr=log,
                 pass_fds=(listener.fileno(),))
-            payload = {"site": str(directory / "site"), "config": self.config.to_environ(),
+            payload = {"site": str(directory / "site"),
+                       # Microapps may lower the host's limits, never raise them.
+                       "config": {**self.config.to_environ(), "BFF_LIMITS_LOWER_ONLY": "true"},
                        "distribution": release["distribution"], "version": release["version"],
                        "token": token, "socket": listener.fileno()}
             process.stdin.write(json.dumps(payload).encode())

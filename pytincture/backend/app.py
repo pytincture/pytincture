@@ -130,6 +130,11 @@ from pytincture.backend.mcp import (
     parse_tool_specs,
     register_bff_tools,
 )
+from pytincture.backend.limit_overrides import (
+    BFFCallLimits,
+    LimitPolicy,
+    parse_limit_ceilings,
+)
 from pytincture.backend.limits import (
     AdmissionRejected,
     AsyncAdmissionGate,
@@ -1226,12 +1231,19 @@ def build_bff_registry(modules_root: Optional[str] = None) -> Dict[tuple[str, st
 
 BFF_REGISTRY_ROOT = os.path.realpath(MODULE_PATH)
 BFF_CACHE_REVALIDATION = _PYTINCTURE_CONFIG.bff_cache_revalidation
+# Reads the module globals below at call time, after they are configured.
+BFF_LIMIT_POLICY = LimitPolicy(
+    lambda setting: globals()[setting],
+    parse_limit_ceilings(_PYTINCTURE_CONFIG.bff_limit_ceilings),
+    lower_only=_PYTINCTURE_CONFIG.bff_limits_lower_only,
+)
 _BFF_REGISTRY_STATE = BFFRegistry(
     BFF_REGISTRY_ROOT,
     get_bff_manifest,
     autoload=False,
     revalidate=BFF_CACHE_REVALIDATION,
     prebuilt_manifest=_PYTINCTURE_CONFIG.bff_prebuilt_manifest,
+    limit_violations=BFF_LIMIT_POLICY.violations,
 )
 BFF_REGISTRY = _BFF_REGISTRY_STATE.operations
 BFF_REGISTRY_FAILURES: Dict[str, str] = {}
@@ -1401,6 +1413,18 @@ def validate_bff_policy_configuration() -> None:
     _validate_bff_policy_configuration()
 
 
+def validate_bff_limit_configuration() -> None:
+    """Refuse to serve declarations above the deployment's limit ceilings."""
+    _BFF_REGISTRY_STATE.refresh(get_modules_path())
+    _sync_bff_registry_snapshot()
+    violations = _BFF_REGISTRY_STATE.limit_violations
+    if violations:
+        raise RuntimeError(
+            "@bff_limits declarations exceed the deployment ceilings "
+            "(see BFF_LIMIT_CEILINGS): " + "; ".join(sorted(violations))
+        )
+
+
 def validate_modules_path_trust_configuration() -> None:
     """Warn or fail when deployment-trusted application source is writable."""
 
@@ -1457,6 +1481,7 @@ def validate_microsoft_identity_admission_configuration() -> None:
 
 app.router.add_event_handler("startup", validate_modules_path_trust_configuration)
 app.router.add_event_handler("startup", validate_bff_policy_configuration)
+app.router.add_event_handler("startup", validate_bff_limit_configuration)
 app.router.add_event_handler("startup", validate_bff_replay_store_configuration)
 app.router.add_event_handler(
     "startup", validate_microsoft_identity_admission_configuration
@@ -2588,13 +2613,14 @@ async def _canonical_bff_arguments(
             raise HTTPException(status_code=400, detail="GET BFF requests cannot have a body")
         arguments = BFFArguments((), {})
     else:
+        limits = _bff_call_limits(request)
         try:
             arguments = parse_bff_body(
                 body,
                 parameters=operation.get("parameters", ()),
                 max_bytes=BFF_REQUEST_MAX_BYTES,
-                max_depth=BFF_REQUEST_MAX_DEPTH,
-                max_items=BFF_REQUEST_MAX_ITEMS,
+                max_depth=limits.request_max_depth,
+                max_items=limits.request_max_items,
             )
         except BFFRequestValidationError as exc:
             raise HTTPException(status_code=400, detail=exc.detail) from exc
@@ -2837,7 +2863,8 @@ async def _admit_bff_call(request: Request):
             headers={"Retry-After": "1"},
         ) from exc
     request.state.bff_slot_held = True
-    request.state.bff_deadline = time.monotonic() + BFF_CALL_TIMEOUT_SECONDS
+    request.state.bff_admitted_at = time.monotonic()
+    request.state.bff_deadline = request.state.bff_admitted_at + BFF_CALL_TIMEOUT_SECONDS
     try:
         yield
     finally:
@@ -2848,6 +2875,32 @@ async def _admit_bff_call(request: Request):
             deferred.add_done_callback(lambda _task: _release_bff_slot(request))
         else:
             _release_bff_slot(request)
+
+
+def _bff_call_limits(request: Request) -> BFFCallLimits:
+    """Return the resolved operation limits, or the global ones before lookup."""
+    limits = getattr(request.state, "bff_limits", None)
+    return BFF_LIMIT_POLICY.resolve({}) if limits is None else limits
+
+
+def _apply_bff_call_limits(
+    request: Request, operation: Mapping[str, Any]
+) -> BFFCallLimits:
+    """Switch an authorized call to its operation's limits."""
+    limits = BFF_LIMIT_POLICY.resolve(operation)
+    request.state.bff_limits = limits
+    if "call_timeout_seconds" in operation.get("limits", {}):
+        # Lookup ran under the global deadline; measure from admission.
+        request.state.bff_deadline = (
+            request.state.bff_admitted_at + limits.call_timeout_seconds
+        )
+    return limits
+
+
+def _bff_call_timeout_detail(request: Request):
+    limits = getattr(request.state, "bff_limits", None)
+    timeout = BFF_CALL_TIMEOUT_SECONDS if limits is None else limits.call_timeout_seconds
+    return limit_detail("BFF_CALL_TIMEOUT_SECONDS", timeout, None, "execution")
 
 
 def _remaining_bff_seconds(request: Request) -> float:
@@ -2863,14 +2916,14 @@ async def _wait_for_bff_worker_task(
     remaining = _remaining_bff_seconds(request)
     if remaining <= 0:
         request.state.bff_deferred_task = task
-        raise HTTPException(status_code=504, detail=limit_detail("BFF_CALL_TIMEOUT_SECONDS", BFF_CALL_TIMEOUT_SECONDS, None, "execution"))
+        raise HTTPException(status_code=504, detail=_bff_call_timeout_detail(request))
     try:
         return await asyncio.wait_for(asyncio.shield(task), timeout=remaining)
     except asyncio.TimeoutError as exc:
         # A Python thread cannot be killed safely. Keep its admission slot until
         # it actually exits so repeated timeouts cannot create unbounded work.
         request.state.bff_deferred_task = task
-        raise HTTPException(status_code=504, detail=limit_detail("BFF_CALL_TIMEOUT_SECONDS", BFF_CALL_TIMEOUT_SECONDS, None, "execution")) from exc
+        raise HTTPException(status_code=504, detail=_bff_call_timeout_detail(request)) from exc
 
 
 async def _run_bff_thread_stage(request: Request, function: Callable, *args, **kwargs):
@@ -2878,7 +2931,7 @@ async def _run_bff_thread_stage(request: Request, function: Callable, *args, **k
     return await _wait_for_bff_worker_task(
         request,
         task,
-        timeout_detail=limit_detail("BFF_CALL_TIMEOUT_SECONDS", BFF_CALL_TIMEOUT_SECONDS, None, "execution"),
+        timeout_detail=_bff_call_timeout_detail(request),
     )
 
 
@@ -2900,7 +2953,7 @@ async def _run_bff_async_stage(
         return await _wait_for_bff_worker_task(
             request,
             task,
-            timeout_detail=limit_detail("BFF_CALL_TIMEOUT_SECONDS", BFF_CALL_TIMEOUT_SECONDS, None, "execution"),
+            timeout_detail=_bff_call_timeout_detail(request),
         )
     try:
         return await asyncio.wait_for(
@@ -2908,7 +2961,7 @@ async def _run_bff_async_stage(
             timeout=_remaining_bff_seconds(request),
         )
     except asyncio.TimeoutError as exc:
-        raise HTTPException(status_code=504, detail=limit_detail("BFF_CALL_TIMEOUT_SECONDS", BFF_CALL_TIMEOUT_SECONDS, None, "execution")) from exc
+        raise HTTPException(status_code=504, detail=_bff_call_timeout_detail(request)) from exc
 
 
 def _invoke_and_resolve_policy_hook(
@@ -4224,6 +4277,7 @@ async def _bounded_bff_result(
     *,
     return_raw: bool = False,
 ):
+    limits = _bff_call_limits(request)
     if isinstance(result, Response):
         body = getattr(result, "body", None)
         if not isinstance(body, (bytes, bytearray)):
@@ -4231,17 +4285,17 @@ async def _bounded_bff_result(
                 status_code=500,
                 detail="Unsupported BFF response type",
             )
-        if len(body) > BFF_RESULT_MAX_BYTES:
-            raise HTTPException(status_code=413, detail=limit_detail("BFF_RESULT_MAX_BYTES", BFF_RESULT_MAX_BYTES, len(body), "response body"))
+        if len(body) > limits.result_max_bytes:
+            raise HTTPException(status_code=413, detail=limit_detail("BFF_RESULT_MAX_BYTES", limits.result_max_bytes, len(body), "response body"))
         return result
     try:
         converted, payload = await _run_bff_thread_stage(
             request,
             prepare_bff_result,
             result,
-            max_bytes=BFF_RESULT_MAX_BYTES,
-            max_depth=BFF_RESULT_MAX_DEPTH,
-            max_items=BFF_RESULT_MAX_ITEMS,
+            max_bytes=limits.result_max_bytes,
+            max_depth=limits.result_max_depth,
+            max_items=limits.result_max_items,
         )
     except BFFResultLimitExceeded as exc:
         raise HTTPException(status_code=413, detail=exc.detail) from exc
@@ -4399,6 +4453,7 @@ async def class_call(
             status_code=404,
             detail="BFF operation not exported by this application",
         )
+    limits = _apply_bff_call_limits(request, operation)
     module_file_path = str(operation.get("_source_path") or "")
     if not module_file_path:
         raise HTTPException(status_code=404, detail="BFF operation not exported")
@@ -4479,7 +4534,7 @@ async def class_call(
             policy_result = await _wait_for_bff_worker_task(
                 request,
                 task,
-                timeout_detail=limit_detail("BFF_CALL_TIMEOUT_SECONDS", BFF_CALL_TIMEOUT_SECONDS, None, "execution"),
+                timeout_detail=_bff_call_timeout_detail(request),
             )
         else:
             policy_result = await _run_bff_thread_stage(
@@ -4491,7 +4546,7 @@ async def class_call(
                     policy_result, timeout=_remaining_bff_seconds(request)
                 )
             except asyncio.TimeoutError as exc:
-                raise HTTPException(status_code=504, detail=limit_detail("BFF_CALL_TIMEOUT_SECONDS", BFF_CALL_TIMEOUT_SECONDS, None, "execution")) from exc
+                raise HTTPException(status_code=504, detail=_bff_call_timeout_detail(request)) from exc
         if policy_result is False:
             raise HTTPException(status_code=403, detail="BFF policy denied the operation")
         if policy_result is not None and policy_result is not True:
@@ -4515,6 +4570,9 @@ async def class_call(
             kwargs=dict(kwargs),
             subject=_isolated_bff_subject(request, user),
             wall_time_seconds=_remaining_bff_seconds(request),
+            result_max_bytes=limits.result_max_bytes,
+            result_max_depth=limits.result_max_depth,
+            result_max_items=limits.result_max_items,
         )
         try:
             payload = await _run_bff_thread_stage(
@@ -4529,7 +4587,7 @@ async def class_call(
                 headers={"Retry-After": "1"},
             ) from exc
         except IsolatedExecutionTimeout as exc:
-            raise HTTPException(status_code=504, detail=limit_detail("BFF_CALL_TIMEOUT_SECONDS", BFF_CALL_TIMEOUT_SECONDS, None, "execution")) from exc
+            raise HTTPException(status_code=504, detail=_bff_call_timeout_detail(request)) from exc
         except BFFResultLimitExceeded as exc:
             raise HTTPException(status_code=413, detail=exc.detail) from exc
         except IsolatedExecutionFailed as exc:
@@ -4583,9 +4641,9 @@ async def class_call(
 
             def log_stream_finish(reason, output_bytes):
                 timed_setting = {
-                    "timeout": ("BFF_STREAM_MAX_SECONDS", BFF_STREAM_MAX_SECONDS),
-                    "idle-timeout": ("BFF_STREAM_IDLE_TIMEOUT_SECONDS", BFF_STREAM_IDLE_TIMEOUT_SECONDS),
-                    "write-timeout": ("BFF_STREAM_WRITE_TIMEOUT_SECONDS", BFF_STREAM_WRITE_TIMEOUT_SECONDS),
+                    "timeout": ("BFF_STREAM_MAX_SECONDS", limits.stream_max_seconds),
+                    "idle-timeout": ("BFF_STREAM_IDLE_TIMEOUT_SECONDS", limits.stream_idle_timeout_seconds),
+                    "write-timeout": ("BFF_STREAM_WRITE_TIMEOUT_SECONDS", limits.stream_write_timeout_seconds),
                 }.get(reason)
                 if timed_setting:
                     log_stream_limit(LimitViolation(timed_setting[0], timed_setting[1], None, "streaming"))
@@ -4606,12 +4664,12 @@ async def class_call(
                 result_obj,
                 raw=streaming_raw,
                 media_type=streaming_media_type,
-                max_seconds=BFF_STREAM_MAX_SECONDS,
-                max_bytes=BFF_STREAM_MAX_BYTES,
-                max_items=BFF_STREAM_MAX_ITEMS,
-                idle_timeout_seconds=BFF_STREAM_IDLE_TIMEOUT_SECONDS,
-                write_timeout_seconds=BFF_STREAM_WRITE_TIMEOUT_SECONDS,
-                max_depth=BFF_RESULT_MAX_DEPTH,
+                max_seconds=limits.stream_max_seconds,
+                max_bytes=limits.stream_max_bytes,
+                max_items=limits.stream_max_items,
+                idle_timeout_seconds=limits.stream_idle_timeout_seconds,
+                write_timeout_seconds=limits.stream_write_timeout_seconds,
+                max_depth=limits.result_max_depth,
                 on_limit=log_stream_limit,
                 on_finish=log_stream_finish,
             )
@@ -4629,10 +4687,10 @@ async def class_call(
                 collected_bytes = 0
                 try:
                     async for item in result:
-                        if len(collected_items) >= BFF_RESULT_MAX_ITEMS:
+                        if len(collected_items) >= limits.result_max_items:
                             raise HTTPException(
                                 status_code=413,
-                                detail=limit_detail("BFF_RESULT_MAX_ITEMS", BFF_RESULT_MAX_ITEMS, len(collected_items) + 1, "async collection"),
+                                detail=limit_detail("BFF_RESULT_MAX_ITEMS", limits.result_max_items, len(collected_items) + 1, "async collection"),
                             )
                         try:
                             if BFF_ASYNC_EXECUTION_MODE == "worker-thread":
@@ -4640,10 +4698,10 @@ async def class_call(
                                     item,
                                     max_bytes=max(
                                         1,
-                                        BFF_RESULT_MAX_BYTES - collected_bytes,
+                                        limits.result_max_bytes - collected_bytes,
                                     ),
-                                    max_depth=BFF_RESULT_MAX_DEPTH,
-                                    max_items=BFF_RESULT_MAX_ITEMS,
+                                    max_depth=limits.result_max_depth,
+                                    max_items=limits.result_max_items,
                                 )
                             else:
                                 encoded_item = await _run_bff_thread_stage(
@@ -4652,10 +4710,10 @@ async def class_call(
                                     item,
                                     max_bytes=max(
                                         1,
-                                        BFF_RESULT_MAX_BYTES - collected_bytes,
+                                        limits.result_max_bytes - collected_bytes,
                                     ),
-                                    max_depth=BFF_RESULT_MAX_DEPTH,
-                                    max_items=BFF_RESULT_MAX_ITEMS,
+                                    max_depth=limits.result_max_depth,
+                                    max_items=limits.result_max_items,
                                 )
                         except BFFResultLimitExceeded as exc:
                             if (
@@ -4666,7 +4724,7 @@ async def class_call(
                                 # the configured total and total bytes observed.
                                 exc = BFFResultLimitExceeded.limit(
                                     "BFF_RESULT_MAX_BYTES",
-                                    BFF_RESULT_MAX_BYTES,
+                                    limits.result_max_bytes,
                                     collected_bytes + exc.violation.observed,
                                     "async collection",
                                 )
@@ -4675,10 +4733,10 @@ async def class_call(
                                 detail=exc.detail,
                             ) from exc
                         collected_bytes += len(encoded_item)
-                        if collected_bytes > BFF_RESULT_MAX_BYTES:
+                        if collected_bytes > limits.result_max_bytes:
                             raise HTTPException(
                                 status_code=413,
-                                detail=limit_detail("BFF_RESULT_MAX_BYTES", BFF_RESULT_MAX_BYTES, collected_bytes, "async collection"),
+                                detail=limit_detail("BFF_RESULT_MAX_BYTES", limits.result_max_bytes, collected_bytes, "async collection"),
                             )
                         collected_items.append(item)
                 finally:
