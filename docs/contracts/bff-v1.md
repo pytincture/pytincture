@@ -165,7 +165,8 @@ other response except 401 raises `PytinctureBFFError`, whose stable fields are
 `status_code` (`status` is an alias), `operation`, and `correlation_id`. Its
 message is built only from those fields; generated clients do not read an error
 response body. A 401 keeps the established behavior of redirecting the browser
-to the application login page and returning `None`. A rejected replay proof may
+to the application login page (`/{application}/login`) and returning `None`,
+including when a replay-proof refill receives the 401. A rejected replay proof may
 refill and retry once before a remaining 409 becomes a typed error.
 
 `@bff_stream()` defaults to `text/event-stream` and newline-delimited JSON.

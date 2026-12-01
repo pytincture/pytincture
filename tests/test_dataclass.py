@@ -1044,7 +1044,19 @@ def test_generated_stream_keeps_moving_and_cleans_up_on_completion_and_early_exi
     asyncio.run(exercise())
 
 
-def test_generated_bff_proxies_preserve_401_login_redirect(tmp_path, monkeypatch):
+@pytest.mark.parametrize("replay_client", (None, {"capsule": "opaque", "key": bytes(range(32))}))
+@pytest.mark.parametrize(
+    "href",
+    (
+        "https://example.test/demoapp",
+        "https://example.test/demoapp/",
+        "https://example.test/demoapp/#/orders",
+        "https://example.test/demoapp/?runtime=x",
+    ),
+)
+def test_generated_bff_proxies_preserve_401_login_redirect(
+    tmp_path, monkeypatch, href, replay_client
+):
     source = textwrap.dedent("""
         from pytincture.dataclass import backend_for_frontend, bff_stream
 
@@ -1064,8 +1076,14 @@ def test_generated_bff_proxies_preserve_401_login_redirect(tmp_path, monkeypatch
     file_path.write_text(source)
     monkeypatch.setenv("MODULES_PATH", str(tmp_path))
     stub = generate_stub_classes(
-        str(file_path), "example.com", "https", application="demoapp"
+        str(file_path),
+        "example.com",
+        "https",
+        application="demoapp",
+        replay_client=replay_client,
     )
+
+    requested = []
 
     class Unauthorized:
         status = 401
@@ -1074,8 +1092,8 @@ def test_generated_bff_proxies_preserve_401_login_redirect(tmp_path, monkeypatch
         headers = types.SimpleNamespace(get=lambda name: "request-401")
         body = None
 
-        def open(self, *args):
-            return None
+        def open(self, method, url, *args):
+            requested.append(url)
 
         def setRequestHeader(self, *args):
             return None
@@ -1087,10 +1105,11 @@ def test_generated_bff_proxies_preserve_401_login_redirect(tmp_path, monkeypatch
             return "request-401"
 
     async def fetch(url, options=None):
+        requested.append(url)
         return Unauthorized()
 
     window = types.SimpleNamespace(
-        location=types.SimpleNamespace(href="https://example.test/demoapp")
+        location=types.SimpleNamespace(href=href)
     )
     js_module = types.ModuleType("js")
     _install_abort_controller(js_module)
@@ -1109,14 +1128,27 @@ def test_generated_bff_proxies_preserve_401_login_redirect(tmp_path, monkeypatch
     exec(compile(stub, str(file_path), "exec"), namespace)
     service = namespace["Service"]()
 
-    assert service.sync_call() is None
-
-    async def exercise_async_proxies():
-        assert await service.async_call() is None
+    async def consume_stream():
         assert [item async for item in service.stream_call()] == []
 
-    asyncio.run(exercise_async_proxies())
-    assert window.location.href.endswith("/login")
+    async def call_async():
+        assert await service.async_call() is None
+
+    def call_sync():
+        assert service.sync_call() is None
+
+    for exercise in (
+        call_sync,
+        lambda: asyncio.run(call_async()),
+        lambda: asyncio.run(consume_stream()),
+    ):
+        window.location.href = href
+        requested.clear()
+        exercise()
+        assert window.location.href == "/demoapp/login"
+        # With an empty pool the refill is the request that discovers the 401.
+        assert len(requested) == 1
+        assert (requested[0] == "/_pytincture/state") is bool(replay_client)
 
 
 def test_generate_stub_classes_requires_application_for_bff_clients(
