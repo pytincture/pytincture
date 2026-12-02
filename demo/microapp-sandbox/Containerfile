@@ -1,0 +1,36 @@
+# Microapp sandbox demo: PyTincture, its microapp store and the dummy secrets,
+# all in one container. Build from the repository root:
+#   docker build -t pytincture-sandbox-demo -f demo/microapp-sandbox/Containerfile .
+
+FROM docker.io/library/python:3.13-slim AS build
+WORKDIR /src
+COPY pyproject.toml README.md LICENSE MANIFEST.in ./
+COPY pytincture ./pytincture
+RUN pip wheel --no-cache-dir --no-deps --wheel-dir /wheels .
+
+FROM docker.io/library/python:3.13-slim
+# libseccomp2 ships with Debian's apt; checked here so a missing library fails the build.
+RUN test -e /usr/lib/"$(uname -m)"-linux-gnu/libseccomp.so.2 \
+ && useradd --create-home --uid 10001 pytincture \
+ && install -d -o pytincture -m 700 /var/lib/pytincture /srv/demo-secrets
+COPY --from=build /wheels /wheels
+RUN pip install --no-cache-dir "$(ls /wheels/pytincture-*.whl)[microapps]" && rm -rf /wheels
+
+# A dummy secret file the PyTincture service account can read. The demo's
+# second dummy secret is the DEMO_SECRET_TOKEN variable given at `run` time.
+RUN echo "demo-secret-file-7f3a9c" > /srv/demo-secrets/secret-file.txt \
+ && chown pytincture /srv/demo-secrets/secret-file.txt \
+ && chmod 400 /srv/demo-secrets/secret-file.txt
+# Data only the "system" microapp is granted, read-only.
+RUN install -d -o pytincture -m 700 /srv/demo-shared/reports \
+ && echo "Quarterly report: 42 widgets" > /srv/demo-shared/reports/summary.txt \
+ && chown pytincture /srv/demo-shared/reports/summary.txt
+
+COPY demo/microapp-sandbox/host.py demo/microapp-sandbox/install.py demo/microapp-sandbox/timing.py /demo/
+COPY demo/microapp-sandbox/app /demo/app
+COPY demo/microapp-sandbox/wasi /demo/wasi
+USER pytincture
+WORKDIR /home/pytincture
+ENV DEMO_SANDBOX=on PYTHONUNBUFFERED=1
+EXPOSE 8000
+CMD ["python", "/demo/host.py"]

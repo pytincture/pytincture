@@ -697,7 +697,19 @@ class PytinctureConfig:
     bff_execution_mode: str = _setting(
         "trusted-thread",
         "BFF_EXECUTION_MODE",
-        "BFF execution mode: trusted-thread or isolated-process.",
+        "BFF execution mode: trusted-thread, isolated-process, or the experimental Linux sandboxed-process.",
+    )
+    bff_sandbox_scratch_path: Optional[str] = _setting(
+        None,
+        "BFF_SANDBOX_SCRATCH_PATH",
+        "Experimental: the only writable directory for sandboxed-process BFF children.",
+        kw_only=True,
+    )
+    bff_sandbox_policy: Optional[str] = _setting(
+        None,
+        "BFF_SANDBOX_POLICY",
+        "Experimental: JSON access granted to sandboxed-process BFF children (read_paths, write_paths, environment, tcp_connect_ports). Set by the deployment, never by an app.",
+        kw_only=True,
     )
     bff_cache_revalidation: bool = _setting(
         True,
@@ -1432,10 +1444,12 @@ class PytinctureConfig:
             self, "diagnostic_details_mode", diagnostic_details_mode
         )
         execution_mode = self.bff_execution_mode.strip().lower()
-        if execution_mode not in {"trusted-thread", "isolated-process"}:
+        if execution_mode not in {"trusted-thread", "isolated-process", "sandboxed-process"}:
             raise ValueError(
-                "bff_execution_mode must be trusted-thread or isolated-process"
+                "bff_execution_mode must be trusted-thread, isolated-process or sandboxed-process"
             )
+        if execution_mode == "sandboxed-process" and not self.bff_sandbox_scratch_path:
+            raise ValueError("sandboxed-process requires bff_sandbox_scratch_path")
         object.__setattr__(self, "bff_execution_mode", execution_mode)
         async_execution_mode = self.bff_async_execution_mode.strip().lower()
         if async_execution_mode not in {"event-loop", "worker-thread"}:

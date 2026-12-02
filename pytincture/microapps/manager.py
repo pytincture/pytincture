@@ -191,7 +191,8 @@ class LiveMicroappManager:
     across ECS tasks are not a distributed control plane. The store must be
     private, writable only by the service account, and retained across restarts.
     """
-    def __init__(self, store, config: PytinctureConfig, *, prefix="/_microapps", readiness_timeout=30, max_releases=32):
+    def __init__(self, store, config: PytinctureConfig, *, prefix="/_microapps", readiness_timeout=30, max_releases=32,
+                 sandbox=False):
         if not re.fullmatch(r"/[A-Za-z0-9_-]+", prefix):
             raise ValueError("prefix must be a single URL path segment")
         if not isinstance(max_releases, int) or not 1 <= max_releases <= 256:
@@ -200,6 +201,8 @@ class LiveMicroappManager:
                 config.enable_microsoft_auth, config.enable_saml_auth)) and not config.session_secret:
             raise ValueError("Live authenticated workers require an explicit shared session_secret")
         self.max_releases = max_releases
+        # Experimental: run each release's BFF calls in sandboxed children.
+        self.sandbox = bool(sandbox)
         self.store = Path(store).resolve()
         self.store.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.config = config
@@ -307,13 +310,20 @@ class LiveMicroappManager:
         # added in worker.run(), and cannot replace the framework bootstrap.
         paths = [p for p in sys.path if p and Path(p).is_dir()]
         bootstrap = f"import sys; sys.path[:0] = {([framework_root] + paths)!r}; from pytincture.microapps.worker import run; run()"
+        worker_config = self.config.to_environ()
+        if self.sandbox:
+            scratch = directory / "scratch"
+            scratch.mkdir(mode=0o700, exist_ok=True)
+            worker_config.update(BFF_EXECUTION_MODE="sandboxed-process",
+                                 BFF_SANDBOX_SCRATCH_PATH=str(scratch),
+                                 BFF_SANDBOX_POLICY=json.dumps(release.get("sandbox_policy") or {}))
         process = None
         try:
             process = await asyncio.create_subprocess_exec(
                 sys.executable, "-I", "-c", bootstrap,
                 stdin=asyncio.subprocess.PIPE, stdout=log, stderr=log,
                 pass_fds=(listener.fileno(),))
-            payload = {"site": str(directory / "site"), "config": self.config.to_environ(),
+            payload = {"site": str(directory / "site"), "config": worker_config,
                        "distribution": release["distribution"], "version": release["version"],
                        "token": token, "socket": listener.fileno()}
             process.stdin.write(json.dumps(payload).encode())
@@ -353,12 +363,19 @@ class LiveMicroappManager:
             raise
 
     async def install(self, app_id, backend: WheelArtifact, browser: BrowserArtifact, *, approval_id,
-                      dependencies=(), activate=True):
+                      dependencies=(), activate=True, sandbox_policy=None):
         """Install an approved release; call only after your platform authorizes it.
 
         Sources must already have been downloaded by trusted provisioning (e.g.
         using an ECS task role). There is intentionally no arbitrary URL fetch.
+        ``sandbox_policy`` (experimental) grants a system microapp specific
+        access; it comes from the platform's approval record, never the wheel.
         """
+        from pytincture.backend.sandbox import SandboxPolicy
+
+        if sandbox_policy is not None and not self.sandbox:
+            raise ValueError("sandbox_policy requires a manager created with sandbox=True")
+        policy = SandboxPolicy.from_value(sandbox_policy).to_dict()
         if not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", app_id):
             raise ValueError("Invalid microapp id")
         if not isinstance(approval_id, str) or not approval_id.strip():
@@ -384,7 +401,11 @@ class LiveMicroappManager:
                     # Let the bounded file operation finish before removing its directory.
                     await staging
                     raise
+                if self.sandbox:
+                    release["sandbox_policy"] = policy
                 if key in self._releases:
+                    if self._releases[key].get("sandbox_policy") != release.get("sandbox_policy"):
+                        raise ValueError("This release is installed with a different sandbox policy")
                     worker = self._workers.get(key)
                     if not worker or worker["process"].returncode is not None:
                         await self._stop_worker(key)

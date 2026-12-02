@@ -121,6 +121,7 @@ from pytincture.backend.execution import (
     IsolatedExecutionRejected,
     IsolatedExecutionTimeout,
     ProcessIsolatedBFFExecutor,
+    SandboxedBFFExecutor,
 )
 from pytincture.backend.mcp import (
     MCPToolSpec,
@@ -4502,7 +4503,7 @@ async def class_call(
         if policy_result is not None and policy_result is not True:
             raise RuntimeError("BFF policy hooks must return True, False, or None")
 
-    if BFF_EXECUTION_MODE == "isolated-process":
+    if BFF_EXECUTION_MODE in {"isolated-process", "sandboxed-process"}:
         if operation.get("stream", {}).get("enabled"):
             raise HTTPException(
                 status_code=501,
@@ -5513,8 +5514,12 @@ if PUBLIC_ASSET_MAX_QUEUE < 0:
     raise RuntimeError("PYTINCTURE_PUBLIC_ASSET_MAX_QUEUE cannot be negative")
 if PUBLIC_WIDGET_WHEEL_MAX_QUEUE < 0:
     raise RuntimeError("PYTINCTURE_WIDGET_WHEEL_MAX_QUEUE cannot be negative")
-if BFF_EXECUTION_MODE not in {"trusted-thread", "isolated-process"}:
-    raise RuntimeError("BFF_EXECUTION_MODE must be trusted-thread or isolated-process")
+if BFF_EXECUTION_MODE not in {"trusted-thread", "isolated-process", "sandboxed-process"}:
+    raise RuntimeError("BFF_EXECUTION_MODE must be trusted-thread, isolated-process or sandboxed-process")
+BFF_SANDBOX_SCRATCH_PATH = os.getenv("BFF_SANDBOX_SCRATCH_PATH") or None
+BFF_SANDBOX_POLICY = os.getenv("BFF_SANDBOX_POLICY") or None
+if BFF_EXECUTION_MODE == "sandboxed-process" and not BFF_SANDBOX_SCRATCH_PATH:
+    raise RuntimeError("BFF_EXECUTION_MODE=sandboxed-process requires BFF_SANDBOX_SCRATCH_PATH")
 if BFF_ISOLATED_MAX_PER_USER > BFF_ISOLATED_MAX_CONCURRENCY:
     raise RuntimeError("BFF_ISOLATED_MAX_PER_USER cannot exceed isolated concurrency")
 BFF_ADMISSION_GATE = AsyncAdmissionGate(
@@ -5580,7 +5585,7 @@ PUBLIC_WIDGET_WHEEL_RATE_LIMITER = SlidingWindowRateLimiter(
     PUBLIC_WIDGET_WHEEL_RATE_LIMIT_ATTEMPTS,
     PUBLIC_WIDGET_WHEEL_RATE_LIMIT_WINDOW_SECONDS,
 )
-BFF_ISOLATED_EXECUTOR = ProcessIsolatedBFFExecutor(
+_BFF_EXECUTOR_OPTIONS = dict(
     max_concurrency=BFF_ISOLATED_MAX_CONCURRENCY,
     max_per_user=BFF_ISOLATED_MAX_PER_USER,
     cpu_seconds=BFF_ISOLATED_CPU_SECONDS,
@@ -5588,7 +5593,15 @@ BFF_ISOLATED_EXECUTOR = ProcessIsolatedBFFExecutor(
     result_max_bytes=BFF_RESULT_MAX_BYTES,
     result_max_depth=BFF_RESULT_MAX_DEPTH,
     result_max_items=BFF_RESULT_MAX_ITEMS,
-) if BFF_EXECUTION_MODE == "isolated-process" else None
+)
+if BFF_EXECUTION_MODE == "sandboxed-process":
+    BFF_ISOLATED_EXECUTOR = SandboxedBFFExecutor(
+        scratch_path=BFF_SANDBOX_SCRATCH_PATH, policy=BFF_SANDBOX_POLICY, **_BFF_EXECUTOR_OPTIONS
+    )
+elif BFF_EXECUTION_MODE == "isolated-process":
+    BFF_ISOLATED_EXECUTOR = ProcessIsolatedBFFExecutor(**_BFF_EXECUTOR_OPTIONS)
+else:
+    BFF_ISOLATED_EXECUTOR = None
 ENABLE_BFF_REPLAY_TOKENS = os.getenv("ENABLE_BFF_REPLAY_TOKENS", "false").lower() == "true"
 BFF_REPLAY_TOKEN_BATCH_SIZE = int(os.getenv("BFF_REPLAY_TOKEN_BATCH_SIZE", "12"))
 BFF_REPLAY_TOKEN_LOW_WATERMARK = int(os.getenv("BFF_REPLAY_TOKEN_LOW_WATERMARK", "3"))

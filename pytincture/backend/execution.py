@@ -332,28 +332,39 @@ class ProcessIsolatedBFFExecutor:
                 self._user_counts.pop(subject, None)
         self._capacity.release()
 
-    def execute(self, invocation: IsolatedBFFInvocation) -> bytes:
-        self._acquire(invocation.subject)
-        receiving: Connection | None = None
-        sending: Connection | None = None
-        process: multiprocessing.Process | None = None
+    def _start_child(self, invocation: IsolatedBFFInvocation, options: dict[str, Any]):
+        """Start one child; return its result connection and process handle."""
+        receiving, sending = self._context.Pipe(duplex=False)
+        process = None
         try:
-            receiving, sending = self._context.Pipe(duplex=False)
             process = self._context.Process(
                 target=_isolated_worker,
                 args=(sending, invocation),
-                kwargs={
-                    "cpu_seconds": self.cpu_seconds,
-                    "memory_bytes": self.memory_bytes,
-                    "result_max_bytes": self.result_max_bytes,
-                    "result_max_depth": self.result_max_depth,
-                    "result_max_items": self.result_max_items,
-                },
+                kwargs=options,
                 daemon=True,
             )
-            deadline = time.monotonic() + invocation.wall_time_seconds
             process.start()
+        except BaseException:
+            _close_isolated_connection(receiving)
+            _terminate_and_reap_process(process)
+            raise
+        finally:
             sending.close()
+        return receiving, process
+
+    def execute(self, invocation: IsolatedBFFInvocation) -> bytes:
+        self._acquire(invocation.subject)
+        receiving: Connection | None = None
+        process: multiprocessing.Process | None = None
+        try:
+            deadline = time.monotonic() + invocation.wall_time_seconds
+            receiving, process = self._start_child(invocation, {
+                "cpu_seconds": self.cpu_seconds,
+                "memory_bytes": self.memory_bytes,
+                "result_max_bytes": self.result_max_bytes,
+                "result_max_depth": self.result_max_depth,
+                "result_max_items": self.result_max_items,
+            })
             while True:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -386,7 +397,6 @@ class ProcessIsolatedBFFExecutor:
         finally:
             try:
                 _close_isolated_connection(receiving)
-                _close_isolated_connection(sending)
                 _terminate_and_reap_process(process)
             finally:
                 self._release(invocation.subject)
@@ -395,3 +405,16 @@ class ProcessIsolatedBFFExecutor:
     def active_users(self) -> dict[str, int]:
         with self._user_lock:
             return dict(self._user_counts)
+
+
+class SandboxedBFFExecutor(ProcessIsolatedBFFExecutor):
+    """Experimental: fork confined children from a secret-free fork server."""
+
+    def __init__(self, *, scratch_path: str, policy=None, **options):
+        super().__init__(**options)
+        from pytincture.backend.sandbox import SandboxForkServer
+
+        self._server = SandboxForkServer(scratch_path, policy=policy)
+
+    def _start_child(self, invocation: IsolatedBFFInvocation, options: dict[str, Any]):
+        return self._server.launch(invocation, options)

@@ -356,7 +356,9 @@ The contract test checks every row in this table against the dataclass model.
 | `bff_result_max_bytes` | `BFF_RESULT_MAX_BYTES` | Maximum serialized bytes in one ordinary BFF result. |
 | `bff_result_max_depth` | `BFF_RESULT_MAX_DEPTH` | Maximum ordinary BFF result nesting depth. |
 | `bff_result_max_items` | `BFF_RESULT_MAX_ITEMS` | Maximum aggregate ordinary BFF result items. |
-| `bff_execution_mode` | `BFF_EXECUTION_MODE` | BFF execution mode: trusted-thread or isolated-process. |
+| `bff_execution_mode` | `BFF_EXECUTION_MODE` | BFF execution mode: trusted-thread, isolated-process, or the experimental Linux sandboxed-process. |
+| `bff_sandbox_scratch_path` | `BFF_SANDBOX_SCRATCH_PATH` | Experimental: the only writable directory for sandboxed-process BFF children. |
+| `bff_sandbox_policy` | `BFF_SANDBOX_POLICY` | Experimental: JSON access granted to sandboxed-process BFF children (read_paths, write_paths, environment, tcp_connect_ports). Set by the deployment, never by an app. |
 | `bff_cache_revalidation` | `BFF_CACHE_REVALIDATION` | Revalidate cached BFF registry and application-graph freshness before reuse (default true). Disable only for immutable code; restart after changes. Execution source verification and request/result protections remain enabled. |
 | `bff_prebuilt_manifest` | `PYTINCTURE_BFF_PREBUILT_MANIFEST` | Private deployment-owned BFF parse manifest. Source digests are verified before reuse; never accept a client-supplied artifact. |
 | `bff_async_execution_mode` | `BFF_ASYNC_EXECUTION_MODE` | Trusted async BFF stage mode: event-loop or worker-thread. |
