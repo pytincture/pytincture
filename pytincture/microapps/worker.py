@@ -25,6 +25,9 @@ def run():
                 await send({"type": "http.response.body", "body": b""})
                 return
             scope = dict(scope)
+            granted = headers.get(b"x-pytincture-permissions")
+            if granted is not None:
+                scope["pytincture.platform_permissions"] = json.loads(granted)
             scope["root_path"] = headers.get(b"x-pytincture-root", b"").decode()
             scope["scheme"] = headers.get(b"x-pytincture-scheme", b"http").decode()
             if b"x-pytincture-client" in headers:

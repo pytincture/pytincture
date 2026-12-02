@@ -123,6 +123,9 @@ from pytincture.backend.execution import (
     ProcessIsolatedBFFExecutor,
     SandboxedBFFExecutor,
 )
+from pytincture.backend.platform_context import (
+    _set_platform_permissions,
+)
 from pytincture.backend.mcp import (
     MCPToolSpec,
     build_jwt_verifier,
@@ -4305,6 +4308,10 @@ async def class_call(
         validate_application_name(application)
     except ValueError:
         raise HTTPException(status_code=404, detail="Application not found")
+    # Set only by a private microapp worker hop; browsers cannot supply it.
+    # This request's task owns the context, so the value cannot leak.
+    platform_permissions = request.scope.get("pytincture.platform_permissions")
+    _set_platform_permissions(platform_permissions)
 
     # Determine if this call is allowed without auth.
     normalized_identifier = _normalize_file_identifier(file_path)
@@ -4520,6 +4527,7 @@ async def class_call(
             args=tuple(args),
             kwargs=dict(kwargs),
             subject=_isolated_bff_subject(request, user),
+            platform_permissions=platform_permissions,
             wall_time_seconds=_remaining_bff_seconds(request),
         )
         try:

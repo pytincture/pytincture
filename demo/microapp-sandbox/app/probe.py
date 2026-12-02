@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 from pytincture.dataclass import backend_for_frontend
+from pytincture.microapps import platform_permissions, sandbox_grants
 
 SECRET_FILE = "/srv/demo-secrets/secret-file.txt"
 SECRET_ENV = "DEMO_SECRET_TOKEN"
@@ -178,6 +179,13 @@ class Probe:
     def ping(self):
         return os.getpid()
 
+    def hang(self, seconds: float = 3600):
+        """Ignore SIGTERM and sleep, to show the fork server's hard deadline."""
+        import signal
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        time.sleep(seconds)
+        return "woke up"
+
     def run(self):
         results = []
         for name, expected, action in CHECKS:
@@ -186,6 +194,8 @@ class Probe:
                             "detail": detail})
         return {
             "profile": PROFILE,
+            "platform_permissions": platform_permissions(),
+            "sandbox_grants": sandbox_grants(),
             "pid": os.getpid(),
             "ppid": os.getppid(),
             "cwd": os.getcwd(),

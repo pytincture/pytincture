@@ -144,8 +144,14 @@ document.getElementById('status').textContent = 'Platform ready. Waiting for a m
 </script></body></html>''')
 
 
+# Demo stand-in for the platform's own permission service: what the signed-in
+# user may do in each app. Real platforms look this up from their session.
+DEMO_PERMISSIONS = {"sandbox-probe": {"roles": ["viewer"], "features": []},
+                    "system-probe": {"roles": ["admin"], "features": ["reports", "export"]}}
+
 # Demo only: every browser may use the catalog. A platform checks its own session here.
-app = create_microapp_host(base, manager, authorize=lambda scope, app_id: True)
+app = create_microapp_host(base, manager, authorize=lambda scope, app_id: True,
+                           permissions=lambda scope, app_id: DEMO_PERMISSIONS.get(app_id))
 
 if __name__ == "__main__":
     uvicorn.run(app, host="0.0.0.0", port=8000, log_level="info")

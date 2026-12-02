@@ -66,6 +66,57 @@ folder and runs its worker with `BFF_EXECUTION_MODE=sandboxed-process`.
 The code is in `pytincture/backend/sandbox.py`. The executor reuses the
 existing isolated mode's timeouts, CPU and memory limits, and result limits.
 
+## Process lifetime
+
+A deployment can run many workers, so BFF processes must not linger:
+
+- **Per call:** each child exits as soon as it has sent its result.
+- **Hard deadline:** the fork server kills any child 2 seconds after its call's
+  deadline, even if the worker that asked for it has hung.
+- **Dies with its parents:** if the worker dies, its fork server exits and every
+  child it forked is killed by the kernel. seccomp stops app code from undoing that.
+- **Idle exit:** a fork server with no calls for 60 seconds exits (about 46 MB
+  each); the next call starts a new one, adding about 0.25 s once.
+
+`lifecycle.py` checks all of this inside the container. It kills and freezes a
+worker, so use a throwaway container:
+
+| Check | Result |
+|---|---|
+| 20 normal calls | 0.54 s in all; no BFF process left running |
+| Worker killed during a hung call | child and fork server gone within 0.05 s |
+| Worker frozen during a hung call | fork server killed the child at the 30 s call timeout plus 2 s |
+| Fork server idle | exited after 60 s; next call started a new one in 0.25 s |
+
+## Permissions from the platform
+
+Microapp access is decided by the hosting platform, so the platform has to tell
+the microapp what it decided. Two things reach BFF code, and the browser can set
+neither:
+
+- **The signed-in user's permissions**, per call. Pass a `permissions` callback
+  to `create_microapp_host`. Its JSON result (16 KiB at most) travels to the
+  worker on the private, token-checked hop, in a header the host already strips
+  from browser requests:
+
+  ```python
+  app = create_microapp_host(base, manager, authorize=authorize,
+                             permissions=lambda scope, app_id: lookup(scope, app_id))
+  ```
+
+- **The release's sandbox grants**, so an app can tell what it is allowed.
+
+```python
+from pytincture.microapps import platform_permissions, sandbox_grants
+
+platform_permissions()  # {"roles": ["admin"], "features": ["reports"]}, or None
+sandbox_grants()        # {"read_paths": [...], ...}, or None when not sandboxed
+```
+
+`platform_permissions()` works in every execution mode, not only the sandbox. In
+the demo, the standard app gets a viewer role and the system app an admin role.
+A permissions header sent from the browser is ignored.
+
 ## System microapps
 
 Some microapps need more access. The platform grants it per release when it
@@ -191,6 +242,8 @@ approach runs existing BFF code unchanged.
   it in the fork server would run app code unconfined. A per-release "zygote"
   could confine itself first, import the module once, then fork per call.
 - **Streaming:** not supported, as in the existing isolated mode.
+- **Permissions in the browser UI:** BFF code can read them; the microapp's
+  browser code currently has to ask its BFF.
 - **The worker still holds the session secret** (it verifies sessions). The
   sandbox keeps children out of the worker's memory and environment; it does
   not remove the secret from the worker.

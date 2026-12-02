@@ -32,6 +32,7 @@ import subprocess
 import sys
 import re
 import threading
+import time
 from dataclasses import dataclass
 from multiprocessing.connection import Connection
 from pathlib import Path
@@ -251,6 +252,7 @@ DENIED_SYSCALLS = (
     "setdomainname", "settimeofday", "clock_settime", "clock_adjtime", "adjtimex",
     "iopl", "ioperm",
 )
+_PR_SET_PDEATHSIG = 1
 _CLONE_NAMESPACES = (0x00000080, 0x00020000, 0x02000000, 0x04000000, 0x08000000,
                      0x10000000, 0x20000000, 0x40000000)
 
@@ -313,6 +315,8 @@ def apply_seccomp(*, allow_tcp: bool = False) -> int:
         # glibc falls back to clone() when clone3() is unavailable, and clone()
         # flags can be inspected (clone3 passes them in memory).
         rule(_errno_action(errno.ENOSYS), "clone3")
+        # Children are killed when the fork server exits; app code can't undo that.
+        rule(_errno_action(errno.EPERM), "prctl", _ArgCmp(0, _SCMP_CMP_EQ, _PR_SET_PDEATHSIG, 0))
         for flag in _CLONE_NAMESPACES:
             rule(_errno_action(errno.EPERM), "clone", _ArgCmp(0, _SCMP_CMP_MASKED_EQ, flag, flag))
         if not allow_tcp:
@@ -348,9 +352,18 @@ _SYSTEM_READ = ("/usr/lib", "/usr/lib64", "/lib", "/lib64", "/usr/local/lib",
 # Name resolution files, readable only when a release is granted TCP ports.
 _NETWORK_READ = ("/etc/hosts", "/etc/resolv.conf", "/etc/nsswitch.conf", "/etc/gai.conf")
 _REQUEST_LIMIT = 256 * 1024 * 1024
+# The fork server kills a child this long after its call's own deadline, even
+# if the worker that asked for it has hung or died.
+_DEADLINE_GRACE_SECONDS = 2.0
+# An idle fork server exits; the worker starts a new one on the next call.
+IDLE_SECONDS = 60.0
 
 
-def _child(fd: int, config: dict) -> None:
+def _child(fd: int, config: dict, server_pid: int) -> None:
+    # Die with the fork server (which exits when its worker does).
+    _libc().prctl(_PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0)
+    if os.getppid() != server_pid:
+        os._exit(1)
     connection = Connection(fd)
     connection.send_bytes(struct.pack("!Q", os.getpid()))
     # The request comes from the trusted Pytincture worker; no app code has run yet.
@@ -377,8 +390,11 @@ def _child(fd: int, config: dict) -> None:
     apply_landlock(rules, tcp_connect_ports=policy.tcp_connect_ports)
     apply_seccomp(allow_tcp=bool(policy.tcp_connect_ports))
     os.environ.clear()
+    from pytincture.backend.platform_context import SANDBOX_GRANTS_ENV
+
     os.environ.update({**_MINIMAL_ENVIRONMENT, **config["environment"], "HOME": str(scratch),
-                       "TMPDIR": str(scratch / "tmp")})
+                       "TMPDIR": str(scratch / "tmp"),
+                       SANDBOX_GRANTS_ENV: json.dumps(policy.to_dict())})
     import tempfile
     tempfile.tempdir = None
     from pytincture.backend.execution import _isolated_worker
@@ -386,30 +402,65 @@ def _child(fd: int, config: dict) -> None:
 
 
 def serve(control_fd: int) -> None:
-    """Fork one confined child per request received on ``control_fd``."""
+    """Fork one confined child per request received on ``control_fd``.
+
+    Kills each child shortly after its deadline, and exits when the worker
+    closes the control socket or after ``idle_seconds`` with nothing running.
+    """
     signal.signal(signal.SIGCHLD, signal.SIG_IGN)  # The kernel reaps children.
     control = socket.socket(fileno=control_fd)
     config = json.loads(control.recv(1 << 20))
+    idle_seconds = float(config.get("idle_seconds", IDLE_SECONDS))
     # Preload everything a child needs before it loses file access.
     import pytincture.backend.execution  # noqa: F401
+    import pytincture.backend.platform_context  # noqa: F401
     import pytincture.dataclass  # noqa: F401
     import asyncio  # noqa: F401
     import tempfile  # noqa: F401
     _seccomp_library()
     _libc()
+    server_pid = os.getpid()
+    children: dict[int, float] = {}  # pidfd -> kill deadline (monotonic)
+    last_active = time.monotonic()
     while True:
+        now = time.monotonic()
+        for pidfd, deadline in list(children.items()):
+            if now >= deadline:
+                try:
+                    signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                children[pidfd] = float("inf")  # Wait for its exit notification.
+        pending = [deadline for deadline in children.values() if deadline != float("inf")]
+        if pending:
+            timeout = max(0.0, min(pending) - now)
+        elif children:
+            timeout = None
+        else:
+            timeout = idle_seconds - (now - last_active)
+            if timeout <= 0:
+                return  # Idle. In-flight requests see EOF and the worker retries.
+        ready, _, _ = select.select([control, *children], [], [], timeout)
+        for pidfd in ready:
+            if pidfd is not control and pidfd in children:
+                os.close(pidfd)
+                del children[pidfd]
+                last_active = time.monotonic()
+        if control not in ready:
+            continue
         try:
-            _message, fds, _flags, _address = socket.recv_fds(control, 16, 1)
+            message, fds, _flags, _address = socket.recv_fds(control, 4096, 1)
         except InterruptedError:
             continue
         if not fds:
-            return  # The worker closed the control socket.
+            return  # The worker closed the control socket; children die with us.
+        deadline = time.monotonic() + float(json.loads(message)["deadline"]) + _DEADLINE_GRACE_SECONDS
         pid = os.fork()
         if pid == 0:
             status = 0
             try:
                 control.close()
-                _child(fds[0], config)
+                _child(fds[0], config, server_pid)
             except BaseException:  # noqa: BLE001 - never return into the server loop
                 # Setup failures are framework errors; app errors are caught
                 # inside _isolated_worker and never reach this point.
@@ -419,6 +470,11 @@ def serve(control_fd: int) -> None:
             finally:
                 os._exit(status)
         os.close(fds[0])
+        try:
+            children[os.pidfd_open(pid)] = deadline
+        except ProcessLookupError:
+            pass  # Already finished.
+        last_active = time.monotonic()
 
 
 # --------------------------------------------------------------------------
@@ -466,7 +522,9 @@ class SandboxChild:
 class SandboxForkServer:
     """Start and talk to one fork server owned by this worker process."""
 
-    def __init__(self, scratch: str, *, policy=None, read_paths=None, start_timeout: float = 30.0):
+    def __init__(self, scratch: str, *, policy=None, read_paths=None, start_timeout: float = 30.0,
+                 idle_seconds: float = IDLE_SECONDS):
+        self.idle_seconds = idle_seconds
         self.scratch = str(Path(scratch).resolve())
         self.policy = SandboxPolicy.from_value(policy)
         # Only granted variables are copied, from this worker's own environment.
@@ -496,28 +554,44 @@ class SandboxForkServer:
                 theirs.close()
             ours.sendall(json.dumps({"scratch": self.scratch, "read_paths": self.read_paths,
                                      "policy": self.policy.to_dict(),
+                                     "idle_seconds": self.idle_seconds,
                                      "environment": self.environment}).encode())
             self._control = ours
             return ours
 
     def launch(self, invocation, options):
-        control = self._ensure()
-        ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
-        try:
-            socket.send_fds(control, [b"c"], [theirs.fileno()])
-        finally:
-            theirs.close()
-        connection = Connection(ours.detach())
-        try:
-            if not connection.poll(self.start_timeout):
-                raise SandboxUnavailable("sandbox fork server did not start a child")
-            (pid,) = struct.unpack("!Q", connection.recv_bytes(8))
-            child = SandboxChild(pid)
-            connection.send_bytes(pickle.dumps((invocation, options)))
-        except BaseException:
-            connection.close()
-            raise
-        return connection, child
+        request = json.dumps({"deadline": invocation.wall_time_seconds}).encode()
+        for attempt in (1, 2):
+            control = self._ensure()
+            ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+            connection = Connection(ours.detach())
+            try:
+                try:
+                    socket.send_fds(control, [request], [theirs.fileno()])
+                finally:
+                    theirs.close()
+                if not connection.poll(self.start_timeout):
+                    raise SandboxUnavailable("sandbox fork server did not start a child")
+                (pid,) = struct.unpack("!Q", connection.recv_bytes(8))
+            except (OSError, EOFError):
+                # The fork server exited (idle or crashed) before taking the call.
+                connection.close()
+                with self._lock:
+                    if self._process is not None:
+                        self._process.wait()
+                if attempt == 2:
+                    raise
+                continue
+            except BaseException:
+                connection.close()
+                raise
+            try:
+                child = SandboxChild(pid)
+                connection.send_bytes(pickle.dumps((invocation, options)))
+            except BaseException:
+                connection.close()
+                raise
+            return connection, child
 
     def close(self):
         with self._lock:

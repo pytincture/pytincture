@@ -11,7 +11,10 @@ _HOP = {b"connection", b"keep-alive", b"proxy-authenticate", b"proxy-authorizati
         b"te", b"trailer", b"transfer-encoding", b"upgrade"}
 
 
-def create_microapp_host(base_app, manager, *, authorize, authorize_install=None):
+_PERMISSIONS_MAX_BYTES = 16 * 1024
+
+
+def create_microapp_host(base_app, manager, *, authorize, authorize_install=None, permissions=None):
     """Wrap an existing ASGI app with explicitly authorized live microapp routes.
 
     authorize(scope, app_id) must return True (or await True). app_id is None
@@ -19,6 +22,10 @@ def create_microapp_host(base_app, manager, *, authorize, authorize_install=None
     platform session/environment itself; base-app middleware has not run here.
     An installation endpoint exists only with EnvironmentMicroappManager and an
     explicit authorize_install callback returning a trusted approved app record.
+
+    Experimental: permissions(scope, app_id) may return (or await) JSON data
+    describing what the caller may do in that app, or None. It is called for
+    each BFF request and reaches BFF code as platform_permissions().
     """
     if not callable(authorize):
         raise TypeError("An explicit platform authorization callback is required")
@@ -217,6 +224,15 @@ def create_microapp_host(base_app, manager, *, authorize, authorize_install=None
                     break
         headers = [(k, v) for k, v in scope["headers"]
                    if k.lower() not in _HOP and not k.lower().startswith((b"x-pytincture-", b"x-forwarded-"))]
+        if permissions is not None:
+            granted = permissions(scope, app_id)
+            if inspect.isawaitable(granted):
+                granted = await granted
+            if granted is not None:
+                encoded = json.dumps(granted, separators=(",", ":"), allow_nan=False).encode()
+                if len(encoded) > _PERMISSIONS_MAX_BYTES:
+                    raise ValueError("Microapp permissions exceed 16 KiB")
+                headers.append((b"x-pytincture-permissions", encoded))
         if scope.get("client"):
             headers.append((b"x-pytincture-client", json.dumps(scope["client"]).encode()))
         headers.extend([(b"x-pytincture-worker", worker["token"].encode()),

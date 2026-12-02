@@ -14,7 +14,8 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 
 "$engine" build -t "$name" -f "$root/demo/microapp-sandbox/Containerfile" "$root"
 "$engine" rm -f "$name" >/dev/null 2>&1 || true
-"$engine" run -d --name "$name" -p "127.0.0.1:$port:8000" \
+# --init reaps orphaned processes, which a Python PID 1 does not.
+"$engine" run -d --init --name "$name" -p "127.0.0.1:$port:8000" \
   -e DEMO_SANDBOX="$mode" \
   -e DEMO_SECRET_TOKEN="demo-secret-env-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')" \
   -e DEMO_SYSTEM_API_URL="http://127.0.0.1:8000/healthz" \

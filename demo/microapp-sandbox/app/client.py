@@ -2,6 +2,7 @@
 
 import asyncio
 import html
+import json
 
 import js
 from pyodide.ffi import create_proxy
@@ -20,12 +21,16 @@ def _render(report):
             f'<td>{item["expected"]}</td><td>{item["outcome"]}</td>'
             f'<td><code>{html.escape(item["detail"])}</code></td></tr>')
     imported = report["import_time_secret_read"]
+    context = (
+        '<p id="probe-context">Permissions from the platform: <code>'
+        f'{html.escape(json.dumps(report["platform_permissions"]))}</code>. Sandbox grants: <code>'
+        f'{html.escape(json.dumps(report["sandbox_grants"]))}</code>.</p>')
     return (
         f'<p id="probe-summary">{report["profile"].capitalize()} microapp: {passed} of {len(report["checks"])} checks as expected. '
         f'BFF child pid {report["pid"]}, parent {report["ppid"]}, working folder '
         f'<code>{html.escape(report["cwd"])}</code>. Reading the secret file when the module '
         f'was imported: <b>{imported["outcome"]}</b> (pid {imported["pid"]}).</p>'
-        '<table><thead><tr><th>Check</th><th>Expected</th><th>Result</th><th>Detail</th>'
+        f'{context}<table><thead><tr><th>Check</th><th>Expected</th><th>Result</th><th>Detail</th>'
         f'</tr></thead><tbody>{"".join(rows)}</tbody></table>')
 
 

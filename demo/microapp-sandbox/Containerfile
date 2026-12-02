@@ -26,7 +26,7 @@ RUN install -d -o pytincture -m 700 /srv/demo-shared/reports \
  && echo "Quarterly report: 42 widgets" > /srv/demo-shared/reports/summary.txt \
  && chown pytincture /srv/demo-shared/reports/summary.txt
 
-COPY demo/microapp-sandbox/host.py demo/microapp-sandbox/install.py demo/microapp-sandbox/timing.py /demo/
+COPY demo/microapp-sandbox/host.py demo/microapp-sandbox/install.py demo/microapp-sandbox/timing.py demo/microapp-sandbox/lifecycle.py /demo/
 COPY demo/microapp-sandbox/app /demo/app
 COPY demo/microapp-sandbox/wasi /demo/wasi
 USER pytincture

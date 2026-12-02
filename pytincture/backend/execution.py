@@ -139,6 +139,8 @@ class IsolatedBFFInvocation:
     kwargs: dict[str, Any]
     subject: str
     wall_time_seconds: float
+    # Experimental: per-call permissions supplied by the microapp host.
+    platform_permissions: Any = None
 
 
 def _apply_process_limits(cpu_seconds: float, memory_bytes: int) -> None:
@@ -181,6 +183,9 @@ def _isolated_worker(
 ) -> None:
     try:
         _apply_process_limits(cpu_seconds, memory_bytes)
+        from pytincture.backend.platform_context import _set_platform_permissions
+
+        _set_platform_permissions(invocation.platform_permissions)
         module = load_source_module(
             invocation.module_path,
             invocation.class_name,
