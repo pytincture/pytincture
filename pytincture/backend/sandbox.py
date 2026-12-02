@@ -54,6 +54,9 @@ class SandboxPolicy:
     write_paths: tuple = ()
     environment: tuple = ()  # Variable names copied from the worker's environment.
     tcp_connect_ports: tuple = ()
+    # Modules the fork server imports once, already confined, so every call
+    # starts with them loaded (for example a database driver).
+    preload: tuple = ()
 
     def __post_init__(self):
         def paths(values):
@@ -78,6 +81,11 @@ class SandboxPolicy:
         object.__setattr__(self, "write_paths", paths(self.write_paths))
         object.__setattr__(self, "environment", names)
         object.__setattr__(self, "tcp_connect_ports", ports)
+        modules = tuple(dict.fromkeys(self.preload))
+        if not all(isinstance(name, str) and re.fullmatch(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*", name)
+                   for name in modules):
+            raise ValueError("sandbox preload entries must be module names")
+        object.__setattr__(self, "preload", modules)
 
     @classmethod
     def from_value(cls, value) -> "SandboxPolicy":
@@ -97,7 +105,8 @@ class SandboxPolicy:
     def to_dict(self) -> dict:
         return {"read_paths": list(self.read_paths), "write_paths": list(self.write_paths),
                 "environment": list(self.environment),
-                "tcp_connect_ports": list(self.tcp_connect_ports)}
+                "tcp_connect_ports": list(self.tcp_connect_ports),
+                "preload": list(self.preload)}
 
 
 # --------------------------------------------------------------------------
@@ -350,13 +359,26 @@ _DEVICES = ("/dev/null", "/dev/zero", "/dev/urandom", "/dev/random")
 _SYSTEM_READ = ("/usr/lib", "/usr/lib64", "/lib", "/lib64", "/usr/local/lib",
                 "/etc/ld.so.cache", "/etc/localtime", "/usr/share/zoneinfo")
 # Name resolution files, readable only when a release is granted TCP ports.
-_NETWORK_READ = ("/etc/hosts", "/etc/resolv.conf", "/etc/nsswitch.conf", "/etc/gai.conf")
+_NETWORK_READ = ("/etc/hosts", "/etc/resolv.conf", "/etc/nsswitch.conf", "/etc/gai.conf",
+                 "/etc/ssl", "/etc/pki", "/usr/share/ca-certificates")
 _REQUEST_LIMIT = 256 * 1024 * 1024
 # The fork server kills a child this long after its call's own deadline, even
 # if the worker that asked for it has hung or died.
 _DEADLINE_GRACE_SECONDS = 2.0
 # An idle fork server exits; the worker starts a new one on the next call.
 IDLE_SECONDS = 60.0
+
+
+def _rules(config: dict, policy: SandboxPolicy) -> list:
+    """The Landlock rules shared by a fork server and its children."""
+    rules = [(path, READ) for path in (*_SYSTEM_READ, *config["read_paths"])]
+    rules.append((config["scratch"], WRITE))
+    rules.extend((path, DEVICE) for path in _DEVICES)
+    rules.extend((path, READ) for path in policy.read_paths)
+    rules.extend((path, WRITE) for path in policy.write_paths)
+    if policy.tcp_connect_ports:
+        rules.extend((path, READ) for path in _NETWORK_READ)
+    return rules
 
 
 def _child(fd: int, config: dict, server_pid: int) -> None:
@@ -379,15 +401,8 @@ def _child(fd: int, config: dict, server_pid: int) -> None:
     (scratch / "tmp").mkdir(parents=True, exist_ok=True)
     os.chdir(scratch)
     policy = SandboxPolicy.from_value(config["policy"])
-    rules = [(path, READ) for path in (*_SYSTEM_READ, *config["read_paths"])]
-    rules.append((invocation.modules_root, READ))
-    rules.append((str(scratch), WRITE))
-    rules.extend((path, DEVICE) for path in _DEVICES)
-    rules.extend((path, READ) for path in policy.read_paths)
-    rules.extend((path, WRITE) for path in policy.write_paths)
-    if policy.tcp_connect_ports:
-        rules.extend((path, READ) for path in _NETWORK_READ)
-    apply_landlock(rules, tcp_connect_ports=policy.tcp_connect_ports)
+    # The fork server is already confined; this adds the child's own layer.
+    apply_landlock(_rules(config, policy), tcp_connect_ports=policy.tcp_connect_ports)
     apply_seccomp(allow_tcp=bool(policy.tcp_connect_ports))
     os.environ.clear()
     from pytincture.backend.platform_context import SANDBOX_GRANTS_ENV
@@ -411,7 +426,8 @@ def serve(control_fd: int) -> None:
     control = socket.socket(fileno=control_fd)
     config = json.loads(control.recv(1 << 20))
     idle_seconds = float(config.get("idle_seconds", IDLE_SECONDS))
-    # Preload everything a child needs before it loses file access.
+    policy = SandboxPolicy.from_value(config["policy"])
+    # Framework code children need, and libseccomp, which Landlock would hide.
     import pytincture.backend.execution  # noqa: F401
     import pytincture.backend.platform_context  # noqa: F401
     import pytincture.dataclass  # noqa: F401
@@ -419,6 +435,13 @@ def serve(control_fd: int) -> None:
     import tempfile  # noqa: F401
     _seccomp_library()
     _libc()
+    # Confine the fork server itself before it imports anything the platform
+    # asked for, so a preloaded library's import-time code is confined too.
+    Path(config["scratch"]).mkdir(parents=True, exist_ok=True)
+    apply_landlock(_rules(config, policy), tcp_connect_ports=policy.tcp_connect_ports)
+    import importlib
+    for module in policy.preload:
+        importlib.import_module(module)
     server_pid = os.getpid()
     children: dict[int, float] = {}  # pidfd -> kill deadline (monotonic)
     last_active = time.monotonic()
@@ -523,7 +546,7 @@ class SandboxForkServer:
     """Start and talk to one fork server owned by this worker process."""
 
     def __init__(self, scratch: str, *, policy=None, read_paths=None, start_timeout: float = 30.0,
-                 idle_seconds: float = IDLE_SECONDS):
+                 idle_seconds: float = IDLE_SECONDS, modules_root=None):
         self.idle_seconds = idle_seconds
         self.scratch = str(Path(scratch).resolve())
         self.policy = SandboxPolicy.from_value(policy)
@@ -531,6 +554,8 @@ class SandboxForkServer:
         self.environment = {name: os.environ[name] for name in self.policy.environment
                             if name in os.environ}
         self.read_paths = list(read_paths) if read_paths is not None else _code_paths()
+        if modules_root and os.path.realpath(modules_root) not in self.read_paths:
+            self.read_paths.append(os.path.realpath(modules_root))
         self.start_timeout = start_timeout
         self._lock = threading.Lock()
         self._process = None

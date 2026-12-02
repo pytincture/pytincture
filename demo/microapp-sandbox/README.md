@@ -119,7 +119,7 @@ A permissions header sent from the browser is ignored.
 
 ## System microapps
 
-Some microapps need more access. The platform grants it per release when it
+Every microapp is sandboxed. Some need more access. The platform grants it per release when it
 installs the app, from its own approval record. A wheel can't grant itself
 anything:
 
@@ -133,9 +133,20 @@ await manager.install(
         write_paths=(),                              # read-write folders
         environment=("DEMO_SYSTEM_API_URL",),        # variables passed through by name
         tcp_connect_ports=(8000,),                   # outbound TCP to these ports only
+        preload=("demo_data_driver",),               # imported once by the fork server
     ),
 )
 ```
+
+**Preloaded libraries.** `preload` names modules, such as a database driver,
+that the fork server imports once so every call starts with them loaded. They
+can come from the host's packages or the release's own dependency wheels. The
+fork server confines itself with the release's Landlock rules *before*
+importing them, so their import-time code is sandboxed too. In the demo, the
+system app's `demo_data_driver` dependency tries to read the secret file when
+imported; that is blocked, and the driver then connects to the granted port.
+Preloading is for libraries, not credentials: anything the fork server holds,
+every child inherits.
 
 Each grant opens only what it names, using the same mechanisms:
 
@@ -152,7 +163,7 @@ rules, rather than opening all TCP.
 
 `install.py system` installs the same probe built as a "system" app, granted
 the shared reports folder, `DEMO_SYSTEM_API_URL` and port 8000. In the
-browser, both apps get 17 of 17 checks as expected:
+browser, both apps get 19 of 19 checks as expected:
 
 | Check | standard | system |
 |---|---|---|
@@ -161,13 +172,14 @@ browser, both apps get 17 of 17 checks as expected:
 | Open a TCP connection to PyTincture (port 8000) | blocked | allowed |
 | Open a TCP connection to another port (9) | blocked | blocked |
 | Create a UDP socket | blocked | blocked |
+| Call the granted port with the preloaded data driver | blocked (no driver) | allowed |
+| Preloaded driver reads the secret at import time | blocked | blocked |
 | Read the secret file or `DEMO_SECRET_TOKEN` | blocked | blocked |
 | Everything else in the table below | blocked | blocked |
 
 Open design questions: whether an app should declare the access it needs in
-its manifest (so reviewers approve a visible request), whether "fully trusted,
-no sandbox" should be a policy option, and how to grant hosts rather than
-ports. Hostnames also need DNS, which uses UDP; this spike only allows
+its manifest (so reviewers approve a visible request), and how to grant hosts
+rather than ports. Hostnames also need DNS, which uses UDP; this spike only allows
 connecting by IP address.
 
 ## Results
@@ -238,9 +250,9 @@ approach runs existing BFF code unchanged.
   calls. There is no disk quota.
 - **Process count:** children may still fork (threads need clone). Only allowing
   thread-style clones would stop fork bombs.
-- **Per-call imports:** each call imports the BFF module again, because importing
-  it in the fork server would run app code unconfined. A per-release "zygote"
-  could confine itself first, import the module once, then fork per call.
+- **Per-call imports:** each call imports the BFF module again. Now that the
+  fork server confines itself first, it could also import the BFF module once
+  (as it does for `preload` libraries), with each call forked from there.
 - **Streaming:** not supported, as in the existing isolated mode.
 - **Permissions in the browser UI:** BFF code can read them; the microapp's
   browser code currently has to ask its BFF.

@@ -139,6 +139,21 @@ def _shared_reports():
     return f"{names}: {Path(SHARED_REPORTS, names[0]).read_text().strip()}"
 
 
+def _data_driver():
+    import demo_data_driver  # Preloaded by the fork server for the system app only.
+    status, body = demo_data_driver.fetch("127.0.0.1", HOST_PORT, "/healthz")
+    preloaded = demo_data_driver.LOADED_IN_PID != os.getpid()
+    return (f"HTTP {status} {body}; driver loaded in pid {demo_data_driver.LOADED_IN_PID}"
+            f" ({'preloaded by the fork server' if preloaded else 'imported by this call'})")
+
+
+def _driver_import_secret():
+    import demo_data_driver
+    if demo_data_driver.IMPORT_SECRET_READ.startswith("allowed"):
+        return demo_data_driver.IMPORT_SECRET_READ
+    raise PermissionError(demo_data_driver.IMPORT_SECRET_READ)
+
+
 def _udp_socket():
     socket.socket(socket.AF_INET, socket.SOCK_DGRAM).close()
     return "created a UDP socket"
@@ -168,6 +183,9 @@ CHECKS = (
     ("Create a UDP socket", "blocked", _udp_socket),
     ("Read the shared reports folder", "allowed" if SYSTEM else "blocked", _shared_reports),
     (f"Read {GRANTED_ENV}", "allowed" if SYSTEM else "blocked", _granted_env),
+    ("Call the granted port with the preloaded data driver", "allowed" if SYSTEM else "blocked",
+     _data_driver),
+    ("Preloaded driver reads the secret at import time", "blocked", _driver_import_secret),
 )
 
 

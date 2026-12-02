@@ -30,12 +30,16 @@ if MODE not in {"on", "isolated", "off"}:
     raise SystemExit("DEMO_SANDBOX must be on, isolated or off")
 SANDBOX = MODE == "on"
 APP_SOURCE = Path(__file__).resolve().parent / "app"
+DRIVER_SOURCE = Path(__file__).resolve().parent / "driver"
 STORE = Path("/var/lib/pytincture/microapps")
 FRONTEND = Path(pytincture.__file__).resolve().parent / "frontend"
 VERSION = "0.1.0"
 # The platform's approval record would hold this. The wheel cannot grant itself anything.
+# Every microapp is sandboxed; a system app gets named extras, including
+# libraries the fork server preloads (confined) for its data connections.
 SYSTEM_POLICY = SandboxPolicy(read_paths=("/srv/demo-shared/reports",),
-                              environment=("DEMO_SYSTEM_API_URL",), tcp_connect_ports=(8000,))
+                              environment=("DEMO_SYSTEM_API_URL",), tcp_connect_ports=(8000,),
+                              preload=("demo_data_driver",))
 PROFILES = {"standard": ("sandbox-probe", "sandbox_probe"),
             "system": ("system-probe", "system_probe")}
 
@@ -76,7 +80,12 @@ def _build_artifacts(staging, profile):
         for path in source.rglob("*") if path.is_file()})
     browser = build_browser_wheel(backend, Path(staging) / "browser",
                                   namespace=f"{name}_ui", entrypoint="client:mount")
-    return backend, browser
+    dependencies = ()
+    if profile == "system":  # The system app ships a data driver as a dependency.
+        dependencies = (_wheel(staging, "demo_data_driver", {
+            f"demo_data_driver/{path.name}": path.read_text()
+            for path in (DRIVER_SOURCE / "demo_data_driver").glob("*.py")}),)
+    return backend, browser, dependencies
 
 
 @base.get("/healthz")
@@ -101,9 +110,10 @@ async def install(request: Request, profile: str = "standard"):
     policy = SYSTEM_POLICY if profile == "system" and SANDBOX else None
     staging = tempfile.mkdtemp(prefix="sandbox-probe-")
     try:
-        backend, browser = _build_artifacts(staging, profile)
+        backend, browser, dependencies = _build_artifacts(staging, profile)
         release = await manager.install(PROFILES[profile][0], backend, browser,
-                                        approval_id="local-demo", sandbox_policy=policy)
+                                        approval_id="local-demo", sandbox_policy=policy,
+                                        dependencies=dependencies)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     return {"app": PROFILES[profile][0], "release": release["release"], "mode": MODE,

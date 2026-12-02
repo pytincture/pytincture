@@ -417,9 +417,19 @@ class SandboxedBFFExecutor(ProcessIsolatedBFFExecutor):
 
     def __init__(self, *, scratch_path: str, policy=None, **options):
         super().__init__(**options)
-        from pytincture.backend.sandbox import SandboxForkServer
-
-        self._server = SandboxForkServer(scratch_path, policy=policy)
+        self._scratch_path = scratch_path
+        self._policy = policy
+        # A fork server is confined to one code folder, so keep one per folder.
+        self._servers: dict[str, Any] = {}
+        self._servers_lock = threading.Lock()
 
     def _start_child(self, invocation: IsolatedBFFInvocation, options: dict[str, Any]):
-        return self._server.launch(invocation, options)
+        from pytincture.backend.sandbox import SandboxForkServer
+
+        with self._servers_lock:
+            server = self._servers.get(invocation.modules_root)
+            if server is None:
+                server = SandboxForkServer(self._scratch_path, policy=self._policy,
+                                           modules_root=invocation.modules_root)
+                self._servers[invocation.modules_root] = server
+        return server.launch(invocation, options)
