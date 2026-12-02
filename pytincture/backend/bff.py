@@ -22,6 +22,8 @@ _EXCLUDED_DIRECTORIES = {
     "dist",
 }
 
+LIMIT_EXCEEDS_CEILING = "limit_exceeds_ceiling"
+
 BFFKey = tuple[str, str, str]
 BFFOperation = dict[str, Any]
 BFFRegistryFailures = dict[str, str]
@@ -50,6 +52,8 @@ def _scan_bff_registry(
     ],
     *,
     manifest_cache: BFFManifestCache | None = None,
+    limit_violations: Callable[[BFFOperation], list[str]] | None = None,
+    violations: list[str] | None = None,
 ) -> tuple[dict[BFFKey, BFFOperation], BFFRegistryFailures]:
     """Build a fail-closed registry while isolating failures to their files."""
     root_path = canonical_root(modules_root)
@@ -95,6 +99,17 @@ def _scan_bff_registry(
                 if manifest_cache is not None:
                     manifest_cache.pop(relative_path, None)
                 continue
+            exceeded = [
+                f"{relative_path}:{class_name}.{function_name}: {violation}"
+                for (class_name, function_name), operation in file_manifest.items()
+                for violation in limit_violations(operation)
+            ] if limit_violations is not None else []
+            if exceeded:
+                # Checked on every scan, including cached and prebuilt parses.
+                failures[relative_path] = LIMIT_EXCEEDS_CEILING
+                if violations is not None:
+                    violations.extend(exceeded)
+                continue
             for (class_name, function_name), operation in file_manifest.items():
                 registry[(relative_path, class_name, function_name)] = {
                     **operation,
@@ -131,7 +146,10 @@ class BFFRegistry:
         autoload: bool = True,
         revalidate: bool = True,
         prebuilt_manifest: str | None = None,
+        limit_violations: Callable[[BFFOperation], list[str]] | None = None,
     ):
+        self._limit_violations = limit_violations
+        self.limit_violations: list[str] = []
         self._manifest_loader = manifest_loader
         self.revalidate = revalidate
         self.prebuilt_manifest = prebuilt_manifest
@@ -144,6 +162,17 @@ class BFFRegistry:
         if autoload:
             self.reload()
 
+    def _scan(self, root: str, cache: BFFManifestCache) -> None:
+        violations: list[str] = []
+        self.operations, self.failures = _scan_bff_registry(
+            root,
+            self._manifest_loader,
+            manifest_cache=cache,
+            limit_violations=self._limit_violations,
+            violations=violations,
+        )
+        self.limit_violations = violations
+
     def reload(self, modules_root: str | None = None) -> dict[BFFKey, BFFOperation]:
         with self._lock:
             if modules_root is not None:
@@ -155,9 +184,7 @@ class BFFRegistry:
                 if not os.path.isabs(manifest_path):
                     manifest_path = os.path.join(self.root, manifest_path)
                 cache = load_bff_manifest(manifest_path)
-            self.operations, self.failures = _scan_bff_registry(
-                self.root, self._manifest_loader, manifest_cache=cache
-            )
+            self._scan(self.root, cache)
             self._manifest_cache = cache
             self.loaded = True
             return self.operations
@@ -174,9 +201,7 @@ class BFFRegistry:
             if root != self.root or not self.loaded or self._manifest_loader is not get_bff_manifest:
                 return self.reload(root)
             cache = self._manifest_cache.copy()
-            self.operations, self.failures = _scan_bff_registry(
-                root, self._manifest_loader, manifest_cache=cache
-            )
+            self._scan(root, cache)
             self._manifest_cache = cache
             return self.operations
 

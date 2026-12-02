@@ -336,3 +336,49 @@ test('mutation verbs retain bodies and CSRF in sync, async and stream transports
         }
     }
 });
+
+test('async BFF calls outwait declared and deployment timeouts above 35 seconds', async t => {
+    const {bffTimeoutMs} = await import('../browser-runtimes.js');
+    const page = {bffTimeouts: {callSeconds: 120, streamIdleSeconds: 30}};
+    assert.equal(bffTimeoutMs({}, undefined), 35000);
+    assert.equal(bffTimeoutMs(page, undefined), 125000);
+    assert.equal(bffTimeoutMs(page, 60), 65000);
+    assert.equal(bffTimeoutMs(page, 5), 35000);
+    assert.equal(bffTimeoutMs(page, Infinity), 125000);
+    assert.equal(bffTimeoutMs({}, 1e12), 2147483647);
+
+    const priorFetch = globalThis.fetch, priorDocument = globalThis.document;
+    const requested = [];
+    t.mock.method(AbortSignal, 'timeout', milliseconds => { requested.push(milliseconds); return new AbortController().signal; });
+    try {
+        globalThis.document = {cookie: ''};
+        globalThis.fetch = async () => ({ok: true, json: async () => 1});
+        await createBffCaller({application: 'demo', ...page})('demo', 'Demo', 'plain');
+        await createBffCaller({application: 'demo', ...page})('demo', 'Demo', 'slow', {}, {timeoutSeconds: 200});
+        assert.deepEqual(requested, [125000, 205000]);
+    } finally {
+        globalThis.fetch = priorFetch;
+        if (priorDocument === undefined) delete globalThis.document;
+        else globalThis.document = priorDocument;
+    }
+});
+
+test('the bundled host passes a declared timeout to the BFF caller', async () => {
+    const {readFile} = await import('node:fs/promises');
+    const template = await readFile(new URL('../../browser_templates/host.js.txt', import.meta.url), 'utf8');
+    const source = template.replace('__PYTINCTURE_APP_TITLE__', '"Demo"');
+    const {setup} = await import('data:text/javascript,' + encodeURIComponent(source));
+    const priorDocument = globalThis.document;
+    const options = [];
+    try {
+        globalThis.document = {body: {style: {}, dataset: {}}};
+        await setup({engine: 'micropython', callBff: async (...args) => { options.push(args[4]); return 1; }});
+        await globalThis.pytinctureBrowserBff('demo', 'Demo', 'slow', '{}', 'POST', 100);
+        await globalThis.pytinctureBrowserBff('demo', 'Demo', 'plain', '{}');
+        assert.deepEqual(options, [{method: 'POST', timeoutSeconds: 100}, {method: 'POST', timeoutSeconds: undefined}]);
+    } finally {
+        for (const name of ['pytinctureBrowserBff', 'pytinctureBrowserBffSync', 'pytinctureBrowserBffStream', 'pytinctureAssetUrl']) delete globalThis[name];
+        if (priorDocument === undefined) delete globalThis.document;
+        else globalThis.document = priorDocument;
+    }
+});

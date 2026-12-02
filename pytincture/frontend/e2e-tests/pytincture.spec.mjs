@@ -182,6 +182,32 @@ json.dumps({
     expect(mutations).toEqual(['PUT', 'PUT', 'PATCH', 'PATCH', 'DELETE', 'DELETE'].map(value => ({value})));
 });
 
+test("a declared call timeout outlasts 35 seconds in real Pyodide", async ({ page }) => {
+    await loginAndStartPackagedApp(page);
+    const result = await page.evaluate(() => globalThis.pytinctureBrowserRuntime.runtime.runPythonAsync(`
+from e2e_data import E2EData
+await E2EData().slow_call()
+`));
+    expect(result).toBe("slow");
+});
+
+test("packaged Pyodide clients follow the timeouts the page supplies", async ({ page }) => {
+    await loginAndStartPackagedApp(page);
+    const waits = await page.evaluate(async () => {
+        const supplied = { ...globalThis.__pytinctureBffTimeouts };
+        const results = [];
+        for (const value of [supplied, { callSeconds: 120, streamIdleSeconds: 30 }, null]) {
+            globalThis.__pytinctureBffTimeouts = value;
+            results.push(await globalThis.pytinctureBrowserRuntime.runtime.runPythonAsync(`
+from e2e_data import E2EData
+E2EData()._pytincture_wait_seconds()
+`));
+        }
+        return { supplied, results };
+    });
+    expect(waits).toEqual({ supplied: { callSeconds: 30, streamIdleSeconds: 30 }, results: [35, 125, 35] });
+});
+
 test("BFF documentation uses packaged hash-locked assets", async ({ page }) => {
     const diagnostics = collectDiagnostics(page);
     const response = await page.goto("/e2e_app/e2e_data/bff-docs");

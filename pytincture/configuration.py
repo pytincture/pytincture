@@ -19,6 +19,7 @@ from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
 from pytincture.backend.application_admission import canonical_application_admission
+from pytincture.backend.limit_overrides import canonical_limit_ceilings
 from pytincture.backend.safe_paths import validate_application_name
 from pytincture.backend.storage import validate_redis_url
 from pytincture.backend.microsoft import valid_microsoft_tenant_id
@@ -694,6 +695,16 @@ class PytinctureConfig:
     bff_result_max_items: int = _setting(
         1_000_000, "BFF_RESULT_MAX_ITEMS", "Maximum aggregate ordinary BFF result items."
     )
+    bff_limit_ceilings: str | Mapping[str, object] = _setting(
+        "",
+        "BFF_LIMIT_CEILINGS",
+        "JSON object of maximum values @bff_limits may declare. Unset entries use the global value, so raising a limit is opt-in; a ceiling is never below the global value.",
+    )
+    bff_limits_lower_only: bool = _setting(
+        False,
+        "BFF_LIMITS_LOWER_ONLY",
+        "Allow @bff_limits only to lower global limits. Always enabled for live microapp workers.",
+    )
     bff_execution_mode: str = _setting(
         "trusted-thread",
         "BFF_EXECUTION_MODE",
@@ -1123,6 +1134,11 @@ class PytinctureConfig:
             self,
             "application_admission",
             canonical_application_admission(self.application_admission),
+        )
+        object.__setattr__(
+            self,
+            "bff_limit_ceilings",
+            canonical_limit_ceilings(self.bff_limit_ceilings),
         )
         object.__setattr__(
             self,
@@ -1717,6 +1733,7 @@ class PytinctureConfig:
         boolean_fields = {
             "enable_service_worker",
             "bff_cache_revalidation",
+            "bff_limits_lower_only",
             "browser_allow_blob_frames",
             "allow_runtime_selection",
             "allow_camera", "allow_microphone", "allow_geolocation", "allow_payment",

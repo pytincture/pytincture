@@ -942,6 +942,8 @@ jobs:
         env:
           MODULES_PATH: tests/e2e_apps
           PYTINCTURE_DEFAULT_APPLICATION: e2e_app
+          # The fixture application declares a longer call timeout.
+          BFF_LIMIT_CEILINGS: '{"call_timeout_seconds": 60}'
           BFF_MAX_CONCURRENCY: "2"
           BFF_MAX_QUEUE: "20"
           # Fast BFF calls must tolerate ordinary shared-runner scheduling

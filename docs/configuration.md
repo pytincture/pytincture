@@ -356,6 +356,8 @@ The contract test checks every row in this table against the dataclass model.
 | `bff_result_max_bytes` | `BFF_RESULT_MAX_BYTES` | Maximum serialized bytes in one ordinary BFF result. |
 | `bff_result_max_depth` | `BFF_RESULT_MAX_DEPTH` | Maximum ordinary BFF result nesting depth. |
 | `bff_result_max_items` | `BFF_RESULT_MAX_ITEMS` | Maximum aggregate ordinary BFF result items. |
+| `bff_limit_ceilings` | `BFF_LIMIT_CEILINGS` | JSON object of maximum values @bff_limits may declare. Unset entries use the global value, so raising a limit is opt-in; a ceiling is never below the global value. |
+| `bff_limits_lower_only` | `BFF_LIMITS_LOWER_ONLY` | Allow @bff_limits only to lower global limits. Always enabled for live microapp workers. |
 | `bff_execution_mode` | `BFF_EXECUTION_MODE` | BFF execution mode: trusted-thread or isolated-process. |
 | `bff_cache_revalidation` | `BFF_CACHE_REVALIDATION` | Revalidate cached BFF registry and application-graph freshness before reuse (default true). Disable only for immutable code; restart after changes. Execution source verification and request/result protections remain enabled. |
 | `bff_prebuilt_manifest` | `PYTINCTURE_BFF_PREBUILT_MANIFEST` | Private deployment-owned BFF parse manifest. Source digests are verified before reuse; never accept a client-supplied artifact. |
@@ -507,6 +509,70 @@ or `False` on the class to override; `None` restores inheritance. The stricter
 `api_docs_scope="public"` and `api_docs_mode="disabled"` settings still win.
 This only changes documentation visibility; calling methods still requires the
 same session or scoped token permissions.
+
+## Per-method BFF limits
+
+`@bff_limits` overrides a global BFF limit for one method, or for a class by
+default. On a class, place it below `@backend_for_frontend`, which must stay
+outermost. Methods take priority over classes, and classes over the settings
+above. Values are literals: sizes are integers or strings with `B`, `KiB`,
+`MiB` or `GiB`. Expressions such as `200 * 1024 * 1024` are rejected because
+declarations are read without importing application code.
+
+A declaration can always lower a limit. Raising one is a deployment opt-in: each
+limit's ceiling is its current global value unless `BFF_LIMIT_CEILINGS` sets a
+higher one, for example
+`{"result_max_bytes": "500MiB", "call_timeout_seconds": 300}`. Entries left out
+keep the global value as their ceiling. A ceiling below the global value has no
+effect.
+
+| Declared limit | Global setting and default ceiling |
+| --- | --- |
+| `request_max_depth` | `BFF_REQUEST_MAX_DEPTH` |
+| `request_max_items` | `BFF_REQUEST_MAX_ITEMS` |
+| `result_max_bytes` | `BFF_RESULT_MAX_BYTES` |
+| `result_max_depth` | `BFF_RESULT_MAX_DEPTH` |
+| `result_max_items` | `BFF_RESULT_MAX_ITEMS` |
+| `call_timeout_seconds` | `BFF_CALL_TIMEOUT_SECONDS` |
+| `stream_max_bytes` | `BFF_STREAM_MAX_BYTES` |
+| `stream_max_items` | `BFF_STREAM_MAX_ITEMS` |
+| `stream_max_seconds` | `BFF_STREAM_MAX_SECONDS` |
+| `stream_idle_timeout_seconds` | `BFF_STREAM_IDLE_TIMEOUT_SECONDS` |
+| `stream_write_timeout_seconds` | `BFF_STREAM_WRITE_TIMEOUT_SECONDS` |
+
+Depth ceilings cannot be configured above 128. Request bytes, upload timeouts,
+concurrency and queues stay global.
+
+Startup fails and lists every declaration above its ceiling. If source changes
+while running, a file with such a declaration is rejected with
+`limit_exceeds_ceiling`. Like other rejected BFF source, it returns after it is
+corrected and the registry is rescanned.
+`BFF_LIMITS_LOWER_ONLY=true` ignores configured ceilings. It is always on
+for live microapp workers, so a microapp release that raises a limit does not
+become ready. Lowering a host limit below an installed release's declaration
+stops that release's worker from starting, which also fails the manager's next
+start. This checks declarations; it does not sandbox microapp code.
+
+Ceilings apply to each call. With the default 32 concurrent calls per worker,
+200 MiB results can need more than 6 GiB, so size workers before raising them. In
+isolated mode a longer call timeout does not extend `BFF_ISOLATED_CPU_SECONDS`.
+
+### Browser waits
+
+Generated async clients wait five seconds longer than the server (35 seconds at
+least), so its typed timeout error arrives. Pyodide proxies use the larger of the
+call and idle timeouts for streams. A method's declared timeout is built into its
+client. Otherwise the client uses the deployment's `BFF_CALL_TIMEOUT_SECONDS` and
+`BFF_STREAM_IDLE_TIMEOUT_SECONDS`, which the application page supplies each time
+it loads. Prebuilt appcode, compiled and MicroPython bundles therefore follow a
+deployment timeout change after a server restart and page reload, without a
+rebuild. Changing a declaration changes source, so it needs a rebuild.
+
+Rebuild compiled and MicroPython bundles from earlier releases to use declared
+timeouts; they follow deployment timeouts as they are. Pages that do not supply
+timeouts, such as standalone pages, use the build-time values in Pyodide proxies
+and 30 seconds in compiled clients. Synchronous calls, compiled streams and
+microapp calls have no browser deadline.
 
 ## RC11 resource limits and diagnostics
 
