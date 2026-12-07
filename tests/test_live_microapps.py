@@ -284,3 +284,93 @@ def test_mismatched_wheel_metadata_rejects_without_hanging(tmp_path):
         finally:
             await manager.close()
     asyncio.run(exercise())
+
+
+def _landlock_abi():
+    try:
+        from pytincture.backend.sandbox import landlock_abi
+        return landlock_abi()
+    except Exception:  # noqa: BLE001 - any failure means no sandbox here
+        return 0
+
+
+@pytest.mark.skipif(not _landlock_abi(), reason="sandboxed microapps need Linux with Landlock")
+def test_a_browser_leaving_mid_stream_stops_the_sandboxed_child(tmp_path):
+    import json
+    import os
+    import time
+
+    root = tmp_path / "source"
+    root.mkdir()
+    (root / "orders.py").write_text("from services import Data\n")
+    (root / "services.py").write_text(
+        "import os, time\n"
+        "from pytincture.dataclass import backend_for_frontend, bff_stream\n"
+        "@backend_for_frontend\nclass Data:\n"
+        "    def __init__(self, _user): pass\n"
+        "    def read(self): return 42\n"
+        "    @bff_stream()\n"
+        "    def waits(self, folder: str):\n"
+        "        open(os.path.join(folder, 'pid'), 'w').write(str(os.getpid()))\n"
+        "        yield 'first'\n"
+        "        time.sleep(30)\n"
+        "        yield 'never'\n")
+    build_app_manifest(root, "orders")
+    backend = wheel(tmp_path, "demo_backend", "0.1.0",
+                    {"demo_backend/apps/" + p.name: p.read_text() for p in root.iterdir()})
+    ui = wheel(tmp_path, "demo_browser", "0.1.0", {"demo_live_ui/__init__.py": "async def mount(context): pass\n"})
+
+    async def exercise():
+        manager = LiveMicroappManager(tmp_path / "store", PytinctureConfig(), sandbox=True)
+        host = create_microapp_host(create_app(), manager, authorize=lambda scope, app: True)
+        await manager.start()
+        try:
+            release = await manager.install("orders", backend, BrowserArtifact(ui, "demo_live_ui:mount"),
+                                            approval_id="review-1")
+            scratch = manager.store / release["id"] / release["release"] / "scratch"
+            body = json.dumps({"args": [], "kwargs": {"folder": str(scratch)}}).encode()
+            path = release["bff_base"] + "/classcall/services.py/Data/waits"
+            scope = {
+                "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+                "scheme": "http", "path": path, "raw_path": path.encode(), "query_string": b"",
+                "root_path": "", "server": ("127.0.0.1", 80), "client": ("127.0.0.1", 50000),
+                "headers": [(b"host", b"127.0.0.1"), (b"content-type", b"application/json"),
+                            (b"content-length", str(len(body)).encode())],
+            }
+            first_chunk = asyncio.Event()
+            chunks = []
+            sent = False
+
+            async def receive():
+                nonlocal sent
+                if not sent:
+                    sent = True
+                    return {"type": "http.request", "body": body, "more_body": False}
+                await first_chunk.wait()
+                return {"type": "http.disconnect"}
+
+            async def send(message):
+                if message["type"] == "http.response.body" and message.get("body"):
+                    chunks.append(message["body"])
+                    first_chunk.set()
+
+            await asyncio.wait_for(host(scope, receive, send), timeout=10)
+            assert b"".join(chunks) == b'"first"\n'
+            left = time.monotonic()
+            pid = int((scratch / "pid").read_text())
+            while time.monotonic() - left < 2:
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    break
+                await asyncio.sleep(0.05)
+            else:
+                pytest.fail("the sandboxed child outlived the browser by 2 s")
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=host), base_url="http://127.0.0.1") as client:
+                response = await client.post(release["bff_base"] + "/classcall/services.py/Data/read",
+                                             json={"args": [], "kwargs": {}})
+                assert response.status_code == 200, response.text
+                assert response.json() == 42
+        finally:
+            await manager.close()
+    asyncio.run(exercise())

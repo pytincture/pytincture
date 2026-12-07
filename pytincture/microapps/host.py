@@ -1,6 +1,7 @@
 """Authorized ASGI catalog, browser artifact delivery and versioned BFF proxy."""
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 from urllib.parse import quote, urlsplit
@@ -249,7 +250,7 @@ def create_microapp_host(base_app, manager, *, authorize, authorize_install=None
             except (httpx.HTTPError, ValueError):
                 await Response(status_code=502)(scope, receive, send)
                 return
-            try:
+            async def forward():
                 response_headers = [(k, v) for k, v in response.headers.raw
                                     if k.lower() not in _HOP and k.lower() != b"cache-control"]
                 response_headers.append((b"cache-control", b"private, no-store"))
@@ -258,8 +259,27 @@ def create_microapp_host(base_app, manager, *, authorize, authorize_install=None
                 async for chunk in response.aiter_raw():
                     await send({"type": "http.response.body", "body": chunk, "more_body": True})
                 await send({"type": "http.response.body", "body": b""})
+
+            async def disconnected():
+                # The request body is already sent, so the next message is a
+                # disconnect. Without this, a browser that leaves while a
+                # stream waits between items is only noticed at the next write.
+                while (await receive())["type"] != "http.disconnect":
+                    pass
+
+            forwarding = asyncio.ensure_future(forward())
+            watching = asyncio.ensure_future(disconnected())
+            try:
+                await asyncio.wait({forwarding, watching}, return_when=asyncio.FIRST_COMPLETED)
             finally:
+                for task in (forwarding, watching):
+                    task.cancel()
+                await asyncio.gather(forwarding, watching, return_exceptions=True)
+                # Closing the upstream response drops the worker connection,
+                # which the worker sees as its own client disconnecting.
                 await response.aclose()
+            if not forwarding.cancelled() and forwarding.exception() is not None:
+                raise forwarding.exception()
 
     async def environment_host(scope, receive, send):
         async def with_revision(message):

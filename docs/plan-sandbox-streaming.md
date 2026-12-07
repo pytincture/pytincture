@@ -132,7 +132,7 @@ Status: approved 2026-12-07
 - Needs: S-2
 - Done 2026-12-07: 17 HTTP tests in `tests/test_app.py` (parity for NDJSON sync and async, raw, and `stream_max_items=2`; idle and maximum timeouts; a crash; an early disconnect leaves no child; an ordinary call still works), each in `isolated-process` and `sandboxed-process` (this machine has Landlock ABI 11, so none skipped), 3 runs in a row. The old test that expected the 501 now expects the stream. Full suite: 1571 passed, 1 skipped.
 
-### [ ] S-4: The host proxy closes upstream when the browser goes away
+### [x] S-4: The host proxy closes upstream when the browser goes away
 - Files:
   - `microapps/host.py` (D-10)
   - `tests/test_live_microapps.py`
@@ -140,6 +140,7 @@ Status: approved 2026-12-07
   - the worker's child has exited
   - the next ordinary call from that release succeeds
 - Needs: S-3
+- Done 2026-12-07: `test_a_browser_leaving_mid_stream_stops_the_sandboxed_child` (sandboxed worker, raw ASGI disconnect after `"first"`): the child is gone within 2 s and `read` still returns 42; 3 runs in a row. Against the old proxy the same test hangs until its 10 s timeout. Full suite: 1572 passed, 1 skipped.
 
 ### [ ] S-5: Generated microapp proxies can consume streams
 - Files:
