@@ -734,11 +734,47 @@ def test_microapps_can_only_lower_limits(tmp_path, seconds, allowed):
                 await manager.install("orders", backend, browser, approval_id="review")
                 assert len(manager.catalog()["apps"]) == 1
             else:
-                with pytest.raises(RuntimeError, match="Microapp worker exited"):
+                with pytest.raises(ValueError) as caught:
                     await manager.install("orders", backend, browser, approval_id="review")
+                assert str(caught.value) == (
+                    "Microapp orders release 0.1.0 declares limits above this host's:\n"
+                    "services.py:Data.read: call_timeout_seconds=60.0 exceeds 30.0 "
+                    "(BFF_CALL_TIMEOUT_SECONDS)")
                 assert manager.catalog() == {"schema": 1, "revision": 0, "apps": []}
-                logs = [path.read_text() for path in (tmp_path / "store").rglob("worker.log")]
-                assert any("exceed the deployment ceilings" in log for log in logs)
+                assert not list((tmp_path / "store").rglob("worker.log"))  # No worker started.
         finally:
             await manager.close()
+    asyncio.run(exercise())
+
+
+def test_a_host_restarted_with_a_lower_limit_names_the_release(tmp_path):
+    from test_live_microapps import artifacts, build_app_manifest, wheel
+    from pytincture.microapps import LiveMicroappManager
+
+    _backend, browser = artifacts(tmp_path)
+    root = tmp_path / "source-0.1.0"
+    (root / "services.py").write_text(
+        HEADER + "@backend_for_frontend\nclass Data:\n"
+        "    def __init__(self, _user): pass\n"
+        "    @bff_limits(call_timeout_seconds=50)\n"
+        "    def read(self): return 42\n"
+    )
+    build_app_manifest(root, "orders")
+    backend = wheel(tmp_path, "demo_backend", "0.1.0", {
+        "demo_backend/apps/" + path.name: path.read_text() for path in root.iterdir()
+    })
+
+    async def exercise():
+        first = LiveMicroappManager(tmp_path / "store", PytinctureConfig(bff_call_timeout_seconds=60))
+        await first.start()
+        try:
+            await first.install("orders", backend, browser, approval_id="review")
+        finally:
+            await first.close()
+        lowered = LiveMicroappManager(tmp_path / "store", PytinctureConfig())
+        with pytest.raises(ValueError, match=(
+                r"^Microapp orders release 0\.1\.0 declares limits above this host's:\n"
+                r"services\.py:Data\.read: call_timeout_seconds=50\.0 exceeds 30\.0 "
+                r"\(BFF_CALL_TIMEOUT_SECONDS\)$")):
+            await lowered.start()
     asyncio.run(exercise())

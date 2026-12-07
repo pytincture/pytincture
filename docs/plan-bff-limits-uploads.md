@@ -135,7 +135,7 @@ None.
 - Needs: S-1.
 - Done 2026-12-07: `pytest tests/test_bff_upload_limits.py` → 6 passed in 4 s; 5 fail on the S-1 code. The slow-checks test passes on both, because the old code held no upload slot during the checks; it guards against the new code leaking one. Full suite: 1540 passed, 1 skipped. `npx playwright test --config playwright.e2e.config.mjs --project chromium`: 15 passed.
 
-### [ ] S-3: The manager names the limits a release exceeds
+### [x] S-3: The manager names the limits a release exceeds
 - Files: `pytincture/microapps/manager.py`, `tests/test_live_microapps.py` or
   `tests/test_bff_limits.py` (next to `test_microapps_can_only_lower_limits`).
 - Check:
@@ -145,6 +145,7 @@ None.
     for the installed release;
   - a release within the limits installs as before.
 - Needs: S-1, because the same violation code covers the new limits.
+- Done 2026-12-07: `pytest tests/test_bff_limits.py -k "microapps or restarted"` → 3 passed. An install over the limit raises `ValueError` with the D-7 message, and no worker log exists. A restart with a lowered host limit fails `start()` with the same message. The existing install test changed from "worker exited" to that message, and 2 of the 3 tests fail without the change. Full suite: 1541 passed, 1 skipped.
 
 ### [ ] S-4: Docs
 - Files: `docs/configuration.md` (two table rows, the order for raised uploads,
@@ -181,3 +182,4 @@ None.
 - **D-10: Lowered upload limits apply while the body is read, for every call (S-2).** Admission looks the operation up for every call anyway (D-3 needs it), and lowering a limit is safe before authorization. So a lowered timeout or byte limit stops the upload early, not only after the body is buffered. Only *raised* limits wait for authorization. Cost if wrong: none; it's stricter than D-2's wording, and D-2's point (no change for undeclared methods) holds.
 - **D-11: The checks stay in `class_call`, in their order; there's no separate `_authorize_bff_call`.** For a raised method the route dependency only looks up the operation and takes the upload slots. The handler skips argument parsing until after the policy hook, then calls `_admit_raised_upload` (read the body under the method's limits, release the upload slots, take the execution slot, restart the call deadline), then parses. That's the same behaviour as S-2's planned split, with far less code moved. `_buffer_bff_request_body` was split into `_check_bff_content_length`, `_acquire_bff_ingress`, `_read_bff_request_body` and `_release_bff_ingress`. Cost if wrong: none; the order and checks are as planned.
 - **D-12: GET methods never take the raised path.** A GET BFF has no body. Cost if wrong: none.
+- **D-13: The check runs at the start of `_start_worker`, which both `install` and `start` call.** It reads the release's own BFF registry (static, with its prebuilt manifest) against the host's configured values, using `LimitPolicy(lower_only=True)`. The violations are joined one per line after the D-7 header, and the error is a `ValueError`. Cost if wrong: none.
