@@ -4587,6 +4587,7 @@ async def class_call(
             result_max_bytes=limits.result_max_bytes,
             result_max_depth=limits.result_max_depth,
             result_max_items=limits.result_max_items,
+            cpu_seconds=limits.isolated_cpu_seconds,
         )
         try:
             payload = await _run_bff_thread_stage(

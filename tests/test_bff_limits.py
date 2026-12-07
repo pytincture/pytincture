@@ -489,6 +489,56 @@ def test_isolated_mode_applies_declared_result_limits(tmp_path):
         assert call(http, "slow").status_code == 504
 
 
+CPU_BOUND = """
+    import time
+
+    def burn(seconds):
+        while time.process_time() < seconds:
+            pass
+        return "done"
+
+    @backend_for_frontend
+    class Demo:
+        def __init__(self, _user): pass
+        def plain(self): return burn(2)
+        @bff_limits(isolated_cpu_seconds=4)
+        def raised(self): return burn(2)
+        @bff_limits(isolated_cpu_seconds=1)
+        def lowered(self): return burn(2)
+"""
+
+
+def cpu_outcome(http, method):
+    try:
+        response = call(http, method)
+    except RuntimeError:
+        return "failed"
+    return response.json() if response.status_code == 200 else response.status_code
+
+
+def test_isolated_cpu_limit_is_raised_and_lowered_per_method(tmp_path):
+    write(tmp_path, CPU_BOUND)
+    with client(tmp_path, bff_execution_mode="isolated-process", bff_isolated_cpu_seconds=1,
+                bff_limit_ceilings={"isolated_cpu_seconds": 4}) as http:
+        assert cpu_outcome(http, "plain") == "failed"
+        assert cpu_outcome(http, "raised") == "done"
+    write(tmp_path, CPU_BOUND)
+    with client(tmp_path, bff_execution_mode="isolated-process", bff_isolated_cpu_seconds=4) as http:
+        assert cpu_outcome(http, "plain") == "done"
+        assert cpu_outcome(http, "lowered") == "failed"
+
+
+@pytest.mark.parametrize("config", [{}, {"bff_limits_lower_only": True,
+                                         "bff_limit_ceilings": {"isolated_cpu_seconds": 4}}],
+                         ids=["no-ceiling", "lower-only"])
+def test_raising_the_isolated_cpu_limit_needs_a_ceiling(tmp_path, config):
+    write(tmp_path, CPU_BOUND)
+    with pytest.raises(RuntimeError) as caught:
+        with client(tmp_path, bff_execution_mode="isolated-process", bff_isolated_cpu_seconds=1, **config):
+            pass
+    assert "isolated_cpu_seconds=4.0 exceeds 1.0 (BFF_ISOLATED_CPU_SECONDS)" in str(caught.value)
+
+
 def test_maximum_configurable_depth_is_safe(tmp_path):
     write(tmp_path, """
         @backend_for_frontend

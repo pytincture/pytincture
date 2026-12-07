@@ -58,7 +58,7 @@ and name the setting, instead of a generic 500.
 None.
 
 ## Steps
-### [ ] S-1: `@bff_limits(isolated_cpu_seconds=...)` sets the child's CPU limit
+### [x] S-1: `@bff_limits(isolated_cpu_seconds=...)` sets the child's CPU limit
 - Files: `pytincture/backend/limit_overrides.py`, `pytincture/backend/execution.py`,
   `pytincture/backend/app.py`, `tests/test_bff_limits.py`.
 - Interfaces:
@@ -80,6 +80,7 @@ None.
 
   The full suite passes.
 - Needs: nothing.
+- Done 2026-12-07: `pytest tests/test_bff_limits.py -k cpu` → 3 passed in 7 s; all 3 fail on the old code (the name and ceiling are unknown). Full suite: 1534 passed, 1 skipped. Until S-2, running out of CPU is still the generic failure.
 
 ### [ ] S-2: Running out of CPU is reported as a limit
 - Files: `pytincture/backend/execution.py` (new `IsolatedCPULimitExceeded(IsolatedExecutionFailed)`,

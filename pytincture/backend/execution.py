@@ -143,6 +143,7 @@ class IsolatedBFFInvocation:
     result_max_bytes: int | None = None
     result_max_depth: int | None = None
     result_max_items: int | None = None
+    cpu_seconds: float | None = None
 
 
 def _apply_process_limits(cpu_seconds: float, memory_bytes: int) -> None:
@@ -353,7 +354,9 @@ class ProcessIsolatedBFFExecutor:
                 target=_isolated_worker,
                 args=(sending, invocation),
                 kwargs={
-                    "cpu_seconds": self.cpu_seconds,
+                    "cpu_seconds": self.cpu_seconds
+                    if invocation.cpu_seconds is None
+                    else invocation.cpu_seconds,
                     "memory_bytes": self.memory_bytes,
                     **result_limits,
                 },
