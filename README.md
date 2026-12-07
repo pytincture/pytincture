@@ -69,7 +69,7 @@ Install Pytincture 1.0:
 pip install 'pytincture==1.0.3'
 ~~~
 
-Use Python 3.13 or 3.14. For a source checkout, use the installation below;
+Use Python 3.13, 3.14 or 3.15. For a source checkout, use the installation below;
 see the [migration notes](docs/migrations/0.10-to-1.0.md) when upgrading.
 
 The base install serves unauthenticated applications and local development
