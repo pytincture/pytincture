@@ -19,6 +19,9 @@ _MIB = 1024 * 1024
 LIMITS: Mapping[str, _Limit] = {
     "request_max_depth": _Limit("BFF_REQUEST_MAX_DEPTH", "count"),
     "request_max_items": _Limit("BFF_REQUEST_MAX_ITEMS", "count"),
+    # Raising either upload limit moves authorization before the body is read.
+    "request_max_bytes": _Limit("BFF_REQUEST_MAX_BYTES", "bytes"),
+    "request_ingress_timeout_seconds": _Limit("BFF_REQUEST_INGRESS_TIMEOUT_SECONDS", "seconds"),
     "result_max_bytes": _Limit("BFF_RESULT_MAX_BYTES", "bytes"),
     "result_max_depth": _Limit("BFF_RESULT_MAX_DEPTH", "count"),
     "result_max_items": _Limit("BFF_RESULT_MAX_ITEMS", "count"),
@@ -91,6 +94,8 @@ class BFFCallLimits:
 
     request_max_depth: int
     request_max_items: int
+    request_max_bytes: int
+    request_ingress_timeout_seconds: float
     result_max_bytes: int
     result_max_depth: int
     result_max_items: int

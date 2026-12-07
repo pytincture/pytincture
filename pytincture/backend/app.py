@@ -2623,11 +2623,15 @@ async def _canonical_bff_arguments(
         arguments = BFFArguments((), {})
     else:
         limits = _bff_call_limits(request)
+        if len(body) > limits.request_max_bytes:
+            # A method that lowered its limit; the body was read under the global one.
+            raise HTTPException(status_code=413, detail=limit_detail(
+                "BFF_REQUEST_MAX_BYTES", limits.request_max_bytes, len(body), "request parsing"))
         try:
             arguments = parse_bff_body(
                 body,
                 parameters=operation.get("parameters", ()),
-                max_bytes=BFF_REQUEST_MAX_BYTES,
+                max_bytes=limits.request_max_bytes,
                 max_depth=limits.request_max_depth,
                 max_items=limits.request_max_items,
             )

@@ -92,7 +92,7 @@ def test_sizes(value, expected):
     {"result_max_items": "5"}, {"call_timeout_seconds": "5"},
     {"call_timeout_seconds": float("inf")}, {"call_timeout_seconds": float("nan")},
     {"call_timeout_seconds": 0}, {"call_timeout_seconds": True},
-    {"request_max_bytes": 1}, {"max_concurrency": 1},
+    {"request_ingress_max_queue": 1}, {"max_concurrency": 1},
 ])
 def test_invalid_limits_are_rejected_by_parser_and_decorator(limits):
     with pytest.raises(ValueError):
@@ -104,7 +104,7 @@ def test_invalid_limits_are_rejected_by_parser_and_decorator(limits):
 @pytest.mark.parametrize("decorator", [
     "@bff_limits", "@bff_limits()", "@bff_limits(5)",
     "@bff_limits(result_max_bytes=200 * 1024)", "@bff_limits(result_max_bytes=SIZE)",
-    "@bff_limits(**{'result_max_bytes': 5})", "@bff_limits(request_max_bytes=5)",
+    "@bff_limits(**{'result_max_bytes': 5})", "@bff_limits(max_concurrency=5)",
     "@bff_limits(result_max_items=5)\n    @bff_limits(result_max_bytes=5)",
 ])
 def test_invalid_declarations_reject_the_file(tmp_path, decorator):
@@ -487,6 +487,42 @@ def test_isolated_mode_applies_declared_result_limits(tmp_path):
         lowered = call(http, "lowered")
         assert (lowered.status_code, lowered.headers["x-pytincture-limit-value"]) == (413, "50")
         assert call(http, "slow").status_code == 504
+
+
+UPLOADS = """
+    @backend_for_frontend
+    class Demo:
+        def __init__(self, _user): pass
+        def plain(self, data: str): return len(data)
+        @bff_limits(request_max_bytes="1KiB")
+        def small(self, data: str): return len(data)
+        @bff_limits(request_max_bytes="12MiB")
+        def big(self, data: str): return len(data)
+"""
+
+
+def test_a_lowered_upload_limit_applies(tmp_path):
+    write(tmp_path, UPLOADS.replace('@bff_limits(request_max_bytes="12MiB")', ""))
+    with client(tmp_path) as http:
+        assert call(http, "plain", "x" * 2048).json() == 2048
+        response = call(http, "small", "x" * 2048)
+        assert response.status_code == 413
+        assert response.headers["x-pytincture-limit"] == "BFF_REQUEST_MAX_BYTES"
+        assert response.headers["x-pytincture-limit-value"] == "1024"
+
+
+def test_raising_the_upload_limit_needs_a_ceiling(tmp_path):
+    write(tmp_path, UPLOADS)
+    with pytest.raises(RuntimeError) as caught:
+        with client(tmp_path):
+            pass
+    assert "request_max_bytes=12582912 exceeds 8388608 (BFF_REQUEST_MAX_BYTES)" in str(caught.value)
+
+
+def test_an_upload_ceiling_cannot_exceed_the_request_body_limit():
+    with pytest.raises(ValueError, match="request_max_bytes cannot exceed max_request_body_bytes"):
+        PytinctureConfig(bff_limit_ceilings={"request_max_bytes": "32MiB"})
+    PytinctureConfig(bff_limit_ceilings={"request_max_bytes": "16MiB"})
 
 
 def test_maximum_configurable_depth_is_safe(tmp_path):

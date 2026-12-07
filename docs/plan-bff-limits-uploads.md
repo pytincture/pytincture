@@ -91,7 +91,7 @@ microapp declared, the manager's error names the app, the method and the setting
 None.
 
 ## Steps
-### [ ] S-1: The two limits can be declared, checked and lowered
+### [x] S-1: The two limits can be declared, checked and lowered
 - Files: `pytincture/backend/limit_overrides.py`, `pytincture/backend/bff.py`
 `pytincture/configuration.py` and
   `pytincture/backend/app.py` (D-6), `_canonical_bff_arguments`, which parses with
@@ -106,6 +106,7 @@ None.
     `MAX_REQUEST_BODY_BYTES` fails configuration;
   - the full suite passes.
 - Needs: nothing.
+- Done 2026-12-07: `pytest tests/test_bff_limits.py -k upload` → 3 passed; all 3 fail on `main`. Full suite: 1534 passed, 1 skipped. Two phase 1 tests that used `request_max_bytes` as an example of an *unsupported* name now use `request_ingress_max_queue` and `max_concurrency`. Raised values are accepted by validation but don't take effect until S-2.
 
 ### [ ] S-2: A method with a raised upload limit is authorized before its body is read
 - Files: `pytincture/backend/app.py`: the steps of `class_call` before argument parsing move
@@ -175,3 +176,5 @@ None.
 - Per-operation overrides from configuration (phase 3).
 
 ## Decided while building
+- **D-9: A lowered `request_max_bytes` returns 413, not the parser's 400.** The size check runs before parsing with the method's limit (stage `request parsing`), matching the 413 a global-limit refusal gives. Cost if wrong: none.
+- **D-10: Lowered upload limits apply while the body is read, for every call (S-2).** Admission looks the operation up for every call anyway (D-3 needs it), and lowering a limit is safe before authorization. So a lowered timeout or byte limit stops the upload early, not only after the body is buffered. Only *raised* limits wait for authorization. Cost if wrong: none; it's stricter than D-2's wording, and D-2's point (no change for undeclared methods) holds.
