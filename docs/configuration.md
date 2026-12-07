@@ -359,7 +359,9 @@ The contract test checks every row in this table against the dataclass model.
 | `bff_limit_ceilings` | `BFF_LIMIT_CEILINGS` | JSON object of maximum values @bff_limits may declare. Unset entries use the global value, so raising a limit is opt-in; a ceiling is never below the global value. |
 | `bff_limits_lower_only` | `BFF_LIMITS_LOWER_ONLY` | Allow @bff_limits only to lower global limits. Always enabled for live microapp workers. |
 | `bff_execution_mode` | `BFF_EXECUTION_MODE` | BFF execution mode: trusted-thread, isolated-process, or the experimental Linux sandboxed-process. |
-| `bff_sandbox_scratch_path` | `BFF_SANDBOX_SCRATCH_PATH` | Experimental: the only writable directory for sandboxed-process BFF children. |
+| `bff_sandbox_scratch_path` | `BFF_SANDBOX_SCRATCH_PATH` | Experimental: where sandboxed-process BFF children get their scratch folders. Each call writes only to its own folder, `calls/<server>/<n>/`, which is deleted when the call ends. |
+| `bff_sandbox_scratch_max_bytes` | `BFF_SANDBOX_SCRATCH_MAX_BYTES` | Experimental: disk space one sandboxed-process call may use in its own scratch folder (default 128 MiB). A single larger file fails to write; a call over the total is stopped and logged as `sandbox.scratch.limit_exceeded`. |
+| `bff_sandbox_scratch_max_files` | `BFF_SANDBOX_SCRATCH_MAX_FILES` | Experimental: files, folders and links one sandboxed-process call may create in its scratch folder (default 10000). |
 | `bff_sandbox_policy` | `BFF_SANDBOX_POLICY` | Experimental: JSON access granted to sandboxed-process BFF children (read_paths, write_paths, environment, tcp_connect_ports). Set by the deployment, never by an app. |
 | `bff_cache_revalidation` | `BFF_CACHE_REVALIDATION` | Revalidate cached BFF registry and application-graph freshness before reuse (default true). Disable only for immutable code; restart after changes. Execution source verification and request/result protections remain enabled. |
 | `bff_prebuilt_manifest` | `PYTINCTURE_BFF_PREBUILT_MANIFEST` | Private deployment-owned BFF parse manifest. Source digests are verified before reuse; never accept a client-supplied artifact. |

@@ -102,6 +102,27 @@ class Probe:
             time.sleep(0.05)
         yield "done"
 
+    def big(self, size):
+        try:
+            Path("big.bin").write_bytes(b"x" * size)
+        except OSError as exc:
+            import errno
+            return errno.errorcode[exc.errno]
+        return "written"
+
+    def fill(self, count, size, linger=3.0):
+        for n in range(count):
+            Path(f"part{n}").write_bytes(os.urandom(size))
+        time.sleep(linger)
+        return "survived"
+
+    @bff_stream()
+    def fill_stream(self, size):
+        for n in range(20):
+            Path(f"item{n}").write_bytes(os.urandom(size))
+            yield n
+            time.sleep(0.1)
+
     def messy(self):
         Path("locked").mkdir()
         Path("locked", "file").write_text("x")
@@ -133,6 +154,23 @@ def sandbox(tmp_path, granted):
     scratch.mkdir()
     executor = SandboxedBFFExecutor(
         scratch_path=str(scratch), policy={"write_paths": [str(granted)]},
+        max_concurrency=4, max_per_user=4, cpu_seconds=10,
+        memory_bytes=1024 * 1024 * 1024,
+        result_max_bytes=1 << 20, result_max_depth=8, result_max_items=100,
+    )
+    yield executor
+    for server in executor._servers.values():
+        server.close()
+
+
+@pytest.fixture
+def limited(tmp_path, granted):
+    """1 MiB and 50 entries per call, small enough to test quickly."""
+    scratch = tmp_path / "limited-scratch"
+    scratch.mkdir()
+    executor = SandboxedBFFExecutor(
+        scratch_path=str(scratch), policy={"write_paths": [str(granted)]},
+        scratch_max_bytes=1024 * 1024, scratch_max_files=50,
         max_concurrency=4, max_per_user=4, cpu_seconds=10,
         memory_bytes=1024 * 1024 * 1024,
         result_max_bytes=1 << 20, result_max_depth=8, result_max_items=100,
@@ -253,3 +291,75 @@ def test_folders_of_dead_servers_go_and_live_ones_stay(sandbox, module, tmp_path
     call(sandbox, module, "where")  # Starts the first code folder's server.
     assert not dead.exists()
     assert alive.exists() and (alive / ".lock").exists()
+
+
+def call_folders(scratch):
+    return [path for path in (scratch / "calls").glob("*/*") if path.name != ".lock"]
+
+
+def test_one_file_over_the_limit_fails_to_write_but_the_call_goes_on(limited, module):
+    assert call(limited, module, "big", 2 * 1024 * 1024) == "EFBIG"
+    assert call(limited, module, "big", 100 * 1024) == "written"
+
+
+@pytest.mark.parametrize("count, size, setting", [
+    (4, 512 * 1024, "BFF_SANDBOX_SCRATCH_MAX_BYTES"),
+    (60, 0, "BFF_SANDBOX_SCRATCH_MAX_FILES"),
+])
+def test_a_call_over_its_scratch_limit_is_stopped(limited, module, tmp_path, capfd, count, size, setting):
+    from pytincture.backend.execution import IsolatedExecutionFailed
+
+    started = time.monotonic()
+    with pytest.raises(IsolatedExecutionFailed):
+        call(limited, module, "fill", count, size)
+    assert time.monotonic() - started < 2.5  # Stopped, not finished after its 3 s linger.
+    lines = [json.loads(line) for line in capfd.readouterr().err.splitlines()
+             if "sandbox.scratch.limit_exceeded" in line]
+    assert [line["setting"] for line in lines] == [setting]
+    deadline = time.monotonic() + 1
+    while call_folders(tmp_path / "limited-scratch") and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert call_folders(tmp_path / "limited-scratch") == []
+    assert call(limited, module, "fill", 2, 1024, 0) == "survived"  # The next call is fine.
+
+
+def test_a_stream_over_its_scratch_limit_is_cut_off(limited, module):
+    from pytincture.backend.execution import IsolatedExecutionFailed
+
+    async def exercise():
+        stream = await limited.open_stream(invocation(module, "fill_stream", 256 * 1024, stream=True))
+        received = []
+        try:
+            with pytest.raises(IsolatedExecutionFailed):
+                async for record in stream:
+                    received.append(json.loads(record))
+            return received, stream.failed
+        finally:
+            await stream.aclose()
+
+    received, failed = asyncio.run(exercise())
+    assert failed
+    assert 3 <= len(received) < 20
+
+
+def test_scratch_limits_must_be_positive_integers(tmp_path):
+    for value in (0, -1, 1.5, "10"):
+        with pytest.raises(ValueError, match="scratch_max_files must be a positive integer"):
+            SandboxedBFFExecutor(scratch_path=str(tmp_path), scratch_max_files=value,
+                                 max_concurrency=1, max_per_user=1, cpu_seconds=1,
+                                 memory_bytes=1 << 30, result_max_bytes=1024,
+                                 result_max_depth=8, result_max_items=10)
+
+
+def test_measuring_ten_thousand_files_is_quick(tmp_path):
+    from pytincture.backend.sandbox import _scratch_use
+
+    folder = tmp_path / "many"
+    folder.mkdir()
+    for n in range(10_000):
+        (folder / str(n)).touch()
+    started = time.perf_counter()
+    used, entries = _scratch_use(folder, 1 << 40, 1 << 40)
+    elapsed = time.perf_counter() - started
+    print(f"walked {entries} entries in {elapsed * 1000:.1f} ms")
+    assert entries == 10_000

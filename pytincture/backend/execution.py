@@ -747,10 +747,20 @@ class ProcessIsolatedBFFExecutor:
 class SandboxedBFFExecutor(ProcessIsolatedBFFExecutor):
     """Experimental: fork confined children from a secret-free fork server."""
 
-    def __init__(self, *, scratch_path: str, policy=None, **options):
+    def __init__(self, *, scratch_path: str, policy=None, scratch_max_bytes: int | None = None,
+                 scratch_max_files: int | None = None, **options):
+        from pytincture.backend.sandbox import SCRATCH_MAX_BYTES, SCRATCH_MAX_FILES
+
         super().__init__(**options)
         self._scratch_path = scratch_path
         self._policy = policy
+        self._scratch_limits = {
+            "scratch_max_bytes": SCRATCH_MAX_BYTES if scratch_max_bytes is None else scratch_max_bytes,
+            "scratch_max_files": SCRATCH_MAX_FILES if scratch_max_files is None else scratch_max_files,
+        }
+        for name, value in self._scratch_limits.items():
+            if type(value) is not int or value <= 0:
+                raise ValueError(f"{name} must be a positive integer")
         # A fork server is confined to one code folder, so keep one per folder.
         self._servers: dict[str, Any] = {}
         self._servers_lock = threading.Lock()
@@ -762,6 +772,7 @@ class SandboxedBFFExecutor(ProcessIsolatedBFFExecutor):
             server = self._servers.get(invocation.modules_root)
             if server is None:
                 server = SandboxForkServer(self._scratch_path, policy=self._policy,
-                                           modules_root=invocation.modules_root)
+                                           modules_root=invocation.modules_root,
+                                           **self._scratch_limits)
                 self._servers[invocation.modules_root] = server
         return server.launch(invocation, options)

@@ -109,7 +109,7 @@ None block building.
 - Needs: S-1
 - Done 2026-12-07: `pytest tests/test_sandbox.py` → 8 passed. Covered: separate folders with the right `cwd`, `HOME` and `TMPDIR`, each gone within 1 s; a streaming call's folder kept while it streams, and unreadable and unwritable to another call, as is the scratch root; a `chmod 0` folder deleted; a dead server's folder removed while a live one's stays. Full suite: 1581 passed, 1 skipped. Microapp e2e: 2 passed, twice (gate files now in a granted folder, found through `sandbox_grants()`). `npm test`: 83 passed.
 
-### [ ] S-3: Scratch use is capped per call
+### [x] S-3: Scratch use is capped per call
 - Files:
   - `pytincture/configuration.py`: `bff_sandbox_scratch_max_bytes` and `bff_sandbox_scratch_max_files`, with validation.
   - `pytincture/backend/app.py`: read them and pass them to `SandboxedBFFExecutor`.
@@ -128,6 +128,7 @@ None block building.
 
   Then the full suite passes.
 - Needs: S-2
+- Done 2026-12-07: `pytest tests/test_sandbox.py` → 14 passed, 3 runs in a row. Covered: a 2 MiB write gets EFBIG while 100 KiB is fine; 4 × 512 KiB and 60 empty files each stopped in under 2.5 s (the BFF would have lingered 3 s), with one log line naming the right setting, the folder deleted and the next call fine; a stream cut off after 3 to 19 items with `failed` set; bad limit values refused. Walking 10,000 files took 22.8 ms. Full suite: 1587 passed, 1 skipped (`docs/configuration.md` rows match the settings). Microapp e2e: 2 passed.
 
 ### [ ] S-4: Docs, demo and the draft PR
 - Files:
@@ -163,3 +164,6 @@ None block building.
 
 - **D-9: Call folders are numbered by a per-server counter** (`<server>/1`, `<server>/2`, …), not by pid. The fork server creates the folder before forking, when the pid isn't known yet, and the server's own folder already makes the name unique. (Claude)
 - **D-10: A server folder with no lock file is deleted only once it's over 60 s old.** A server creates its folder a moment before its lock file, and a server starting at that same moment mustn't delete it. A crash in that moment leaves a folder that the next server start after 60 s removes. (Claude)
+- **D-11: A non-numeric value from the environment fails with the shared integer parser's message** (`invalid literal for int()`), which doesn't name the setting. Every integer setting behaves this way; changing that parser is outside this plan. A non-positive value, or any bad value passed in code, gets "`<setting>` must be a positive integer". (Claude)
+- **D-12: The executor checks the limits when it's created,** not when its first fork server starts, so a bad value fails at startup. (Claude)
+- **D-13: A killed call's log line names its folder by number only** (`"folder": "3"`), not by full path, so worker logs don't record the store's layout. (Claude)

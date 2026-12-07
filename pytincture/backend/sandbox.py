@@ -24,6 +24,7 @@ import functools
 import json
 import os
 import pickle
+import resource
 import secrets
 import select
 import shutil
@@ -404,6 +405,46 @@ _CALLS = "calls"
 _LOCK = ".lock"
 # A server folder with no lock file yet may be one being created right now.
 _UNLOCKED_GRACE_SECONDS = 60.0
+# Per-call scratch limits (BFF_SANDBOX_SCRATCH_MAX_BYTES / _MAX_FILES).
+SCRATCH_MAX_BYTES = 128 * 1024 * 1024
+SCRATCH_MAX_FILES = 10_000
+# How often the fork server measures each running call's folder.
+_SCRATCH_SCAN_SECONDS = 0.2
+
+
+def _scratch_use(folder: Path, max_bytes: int, max_files: int) -> tuple[int, int]:
+    """Disk bytes and entries under ``folder``, stopping once either is over its limit.
+
+    Counts allocated blocks, so sparse files count what they really use. Never
+    follows symlinks. A folder the child made unreadable is opened up first.
+    """
+    used = entries = 0
+    pending = [str(folder)]
+    while pending:
+        current = pending.pop()
+        try:
+            listing = os.scandir(current)
+        except PermissionError:
+            try:
+                os.chmod(current, 0o700)
+                listing = os.scandir(current)
+            except OSError:
+                continue
+        except OSError:
+            continue
+        with listing:
+            for entry in listing:
+                entries += 1
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                used += info.st_blocks * 512
+                if stat.S_ISDIR(info.st_mode):
+                    pending.append(entry.path)
+                if used > max_bytes or entries > max_files:
+                    return used, entries
+    return used, entries
 
 
 def _remove_tree(path) -> None:
@@ -483,6 +524,10 @@ def _child(fd: int, config: dict, server_pid: int, call_folder: str) -> None:
         os.closerange(low + 1, high)
     scratch = Path(call_folder)
     os.chdir(scratch)
+    # One file can't exceed the call's whole allowance. CPython ignores
+    # SIGXFSZ, so an oversized write raises OSError (EFBIG) in app code.
+    limit = int(config.get("scratch_max_bytes", SCRATCH_MAX_BYTES))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
     policy = SandboxPolicy.from_value(config["policy"])
     # The fork server is already confined; this adds the child's own layer,
     # which may write only to this call's folder.
@@ -538,11 +583,40 @@ def serve(control_fd: int) -> None:
         _remove_tree(server_folder)
 
 
+def _over_scratch_limit(folder: Path, max_bytes: int, max_files: int):
+    used, entries = _scratch_use(folder, max_bytes, max_files)
+    if used > max_bytes:
+        return "BFF_SANDBOX_SCRATCH_MAX_BYTES", max_bytes, used
+    if entries > max_files:
+        return "BFF_SANDBOX_SCRATCH_MAX_FILES", max_files, entries
+    return None
+
+
 def _serve_loop(control, config, server_pid, server_folder, children, folders, idle_seconds):
     calls = 0
     last_active = time.monotonic()
+    max_bytes = int(config.get("scratch_max_bytes", SCRATCH_MAX_BYTES))
+    max_files = int(config.get("scratch_max_files", SCRATCH_MAX_FILES))
+    next_scan = time.monotonic()
     while True:
         now = time.monotonic()
+        if now >= next_scan:
+            next_scan = now + _SCRATCH_SCAN_SECONDS
+            for pidfd, folder in list(folders.items()):
+                if children.get(pidfd) == float("inf"):
+                    continue  # Already killed; waiting for it to exit.
+                over = _over_scratch_limit(folder, max_bytes, max_files)
+                if over is None:
+                    continue
+                try:
+                    signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                children[pidfd] = float("inf")
+                setting, limit, observed = over
+                print(json.dumps({"event": "sandbox.scratch.limit_exceeded", "setting": setting,
+                                  "limit": limit, "observed": observed,
+                                  "folder": folder.name}), file=sys.stderr, flush=True)
         for pidfd, deadline in list(children.items()):
             if now >= deadline:
                 try:
@@ -552,7 +626,8 @@ def _serve_loop(control, config, server_pid, server_folder, children, folders, i
                 children[pidfd] = float("inf")  # Wait for its exit notification.
         pending = [deadline for deadline in children.values() if deadline != float("inf")]
         if pending:
-            timeout = max(0.0, min(pending) - now)
+            # Wake for the next deadline, or the next scratch measurement.
+            timeout = max(0.0, min(min(pending), next_scan) - now)
         elif children:
             timeout = None
         else:
@@ -649,7 +724,14 @@ class SandboxForkServer:
     """Start and talk to one fork server owned by this worker process."""
 
     def __init__(self, scratch: str, *, policy=None, read_paths=None, start_timeout: float = 30.0,
-                 idle_seconds: float = IDLE_SECONDS, modules_root=None):
+                 idle_seconds: float = IDLE_SECONDS, modules_root=None,
+                 scratch_max_bytes: int = SCRATCH_MAX_BYTES, scratch_max_files: int = SCRATCH_MAX_FILES):
+        for name, value in (("scratch_max_bytes", scratch_max_bytes),
+                            ("scratch_max_files", scratch_max_files)):
+            if type(value) is not int or value <= 0:
+                raise ValueError(f"{name} must be a positive integer")
+        self.scratch_max_bytes = scratch_max_bytes
+        self.scratch_max_files = scratch_max_files
         self.idle_seconds = idle_seconds
         self.scratch = str(Path(scratch).resolve())
         self.policy = SandboxPolicy.from_value(policy)
@@ -681,6 +763,8 @@ class SandboxForkServer:
             finally:
                 theirs.close()
             ours.sendall(json.dumps({"scratch": self.scratch, "read_paths": self.read_paths,
+                                     "scratch_max_bytes": self.scratch_max_bytes,
+                                     "scratch_max_files": self.scratch_max_files,
                                      "policy": self.policy.to_dict(),
                                      "idle_seconds": self.idle_seconds,
                                      "environment": self.environment}).encode())
