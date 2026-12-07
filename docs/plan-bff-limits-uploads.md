@@ -68,9 +68,12 @@ microapp declared, the manager's error names the app, the method and the setting
   authorization for methods with a raised upload limit")`, which surfaces as a 500. Hooks
   that need the arguments must not be used with raised uploads; the docs say so.
   (Claude) If this is wrong, a hook that reads the body fails loudly, not silently.
-- **D-5: Public (no-auth) methods can't raise either upload limit.** It's checked with
-  the other ceilings, so startup fails, or a reload rejects the file. With no sign-in to
-  check, raising the limit would just let anyone send more. (Claude)
+- **D-5: Public (no-auth) methods may raise upload limits.** The developer's
+  declaration and the operator's `BFF_LIMIT_CEILINGS` entry are the opt-in. The docs
+  say a public method accepts that size from anyone. Whether a method is public
+  depends on the application and the deployment (with no login, every method is), so a
+  static check would make raised uploads impossible in no-login deployments.
+  (user, 2026-12-07, replacing the first D-5, which refused them)
 - **D-6: A `request_max_bytes` ceiling above `MAX_REQUEST_BODY_BYTES` is a
   configuration error.** The middleware would refuse those bodies anyway, so say so at
   startup. (Claude)
@@ -90,17 +93,15 @@ None.
 ## Steps
 ### [ ] S-1: The two limits can be declared, checked and lowered
 - Files: `pytincture/backend/limit_overrides.py`, `pytincture/backend/bff.py`
-  (ceiling checks with the public-method rule), `pytincture/configuration.py` and
+`pytincture/configuration.py` and
   `pytincture/backend/app.py` (D-6), `_canonical_bff_arguments`, which parses with
   `limits.request_max_bytes`, `tests/test_bff_limits.py`.
 - Interfaces: `LIMITS["request_max_bytes"]`, `LIMITS["request_ingress_timeout_seconds"]`,
-  and the matching `BFFCallLimits` fields. Violation text for D-5:
-  `request_max_bytes cannot be raised on a public BFF method`.
+  and the matching `BFFCallLimits` fields.
 - Check:
   - a method that lowers `request_max_bytes` to 1 KiB gets 413 naming
     `BFF_REQUEST_MAX_BYTES` with value `1024` for a 2 KiB body;
   - declaring above the global value without a ceiling fails startup;
-  - a public method that raises it fails startup with the D-5 text;
   - `BFF_LIMIT_CEILINGS={"request_max_bytes": "32MiB"}` with the default 16 MiB
     `MAX_REQUEST_BODY_BYTES` fails configuration;
   - the full suite passes.
@@ -119,6 +120,7 @@ None.
   - signed in, missing CSRF: 403, 0 bytes;
   - signed in, policy hook returns False: 403, 0 bytes;
   - authorized, 10 MiB body: 200, and the method got the body;
+  - a public method with the same declaration accepts the 10 MiB body unauthenticated (D-5);
   - authorized, `Content-Length` 13 MiB: 413 naming `BFF_REQUEST_MAX_BYTES` and
     value 12582912, 0 bytes read;
   - `request_ingress_timeout_seconds=30` lets a body trickle for 12 s (the global
