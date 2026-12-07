@@ -63,6 +63,11 @@ In `isolated-process` mode each call also has a CPU-time limit,
 `BFF_ISOLATED_CPU_SECONDS`, which a `@bff_limits(call_timeout_seconds=...)`
 declaration does not raise. A CPU-bound method with a long timeout needs a
 matching CPU limit; see [Configuration](configuration.md).
+A declared `call_timeout_seconds` is also built into the method's generated
+client, so the browser waits long enough. Rebuild prebuilt compiled and
+MicroPython bundles after changing a declaration, and once after upgrading from
+1.0.4 or earlier; until then the browser stops waiting at the deployment
+timeout (see [Browser waits](configuration.md#browser-waits)).
 
 Discovery records the canonical regular source file and its SHA-256 digest.
 Execution reopens that file without following symlinks and requires the digest

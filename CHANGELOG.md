@@ -19,7 +19,12 @@ set when a release is published.
   (#428).
 - Let generated Pyodide, compiled and MicroPython clients wait longer than 35
   seconds when the server timeout is longer. Pages supply the deployment's
-  timeouts at load, so prebuilt clients follow changes without a rebuild.
+  timeouts at load, so prebuilt clients follow a change to them without a
+  rebuild. A method's declared `call_timeout_seconds` is built into its
+  client, so changing one needs a rebuild. **Upgrading:** if any method
+  declares a timeout, rebuild compiled and MicroPython bundles made by 1.0.4
+  or earlier once; until then the browser gives up at the deployment timeout
+  while the server keeps working (#437).
 
 ## 1.0.4 (unreleased)
 
