@@ -108,7 +108,7 @@ None.
 - Needs: nothing.
 - Done 2026-12-07: `pytest tests/test_bff_limits.py -k upload` → 3 passed; all 3 fail on `main`. Full suite: 1534 passed, 1 skipped. Two phase 1 tests that used `request_max_bytes` as an example of an *unsupported* name now use `request_ingress_max_queue` and `max_concurrency`. Raised values are accepted by validation but don't take effect until S-2.
 
-### [ ] S-2: A method with a raised upload limit is authorized before its body is read
+### [x] S-2: A method with a raised upload limit is authorized before its body is read
 - Files: `pytincture/backend/app.py`: the steps of `class_call` before argument parsing move
   into `_authorize_bff_call(request, application, file_path, class_name,
   function_name) -> BFFAuthorization` (user, operation, limits, module path),
@@ -133,6 +133,7 @@ None.
   - `@bff_stream` methods with a raised limit behave the same;
   - the full suite and the BFF e2e tests pass.
 - Needs: S-1.
+- Done 2026-12-07: `pytest tests/test_bff_upload_limits.py` → 6 passed in 4 s; 5 fail on the S-1 code. The slow-checks test passes on both, because the old code held no upload slot during the checks; it guards against the new code leaking one. Full suite: 1540 passed, 1 skipped. `npx playwright test --config playwright.e2e.config.mjs --project chromium`: 15 passed.
 
 ### [ ] S-3: The manager names the limits a release exceeds
 - Files: `pytincture/microapps/manager.py`, `tests/test_live_microapps.py` or
@@ -178,3 +179,5 @@ None.
 ## Decided while building
 - **D-9: A lowered `request_max_bytes` returns 413, not the parser's 400.** The size check runs before parsing with the method's limit (stage `request parsing`), matching the 413 a global-limit refusal gives. Cost if wrong: none.
 - **D-10: Lowered upload limits apply while the body is read, for every call (S-2).** Admission looks the operation up for every call anyway (D-3 needs it), and lowering a limit is safe before authorization. So a lowered timeout or byte limit stops the upload early, not only after the body is buffered. Only *raised* limits wait for authorization. Cost if wrong: none; it's stricter than D-2's wording, and D-2's point (no change for undeclared methods) holds.
+- **D-11: The checks stay in `class_call`, in their order; there's no separate `_authorize_bff_call`.** For a raised method the route dependency only looks up the operation and takes the upload slots. The handler skips argument parsing until after the policy hook, then calls `_admit_raised_upload` (read the body under the method's limits, release the upload slots, take the execution slot, restart the call deadline), then parses. That's the same behaviour as S-2's planned split, with far less code moved. `_buffer_bff_request_body` was split into `_check_bff_content_length`, `_acquire_bff_ingress`, `_read_bff_request_body` and `_release_bff_ingress`. Cost if wrong: none; the order and checks are as planned.
+- **D-12: GET methods never take the raised path.** A GET BFF has no body. Cost if wrong: none.
