@@ -82,7 +82,7 @@ None.
 - Needs: nothing.
 - Done 2026-12-07: `pytest tests/test_bff_limits.py -k cpu` → 3 passed in 7 s; all 3 fail on the old code (the name and ceiling are unknown). Full suite: 1534 passed, 1 skipped. Until S-2, running out of CPU is still the generic failure.
 
-### [ ] S-2: Running out of CPU is reported as a limit
+### [x] S-2: Running out of CPU is reported as a limit
 - Files: `pytincture/backend/execution.py` (new `IsolatedCPULimitExceeded(IsolatedExecutionFailed)`,
   raised when the child's `exitcode == -signal.SIGXCPU`, carrying the applied
   seconds), `pytincture/backend/app.py` (maps it to 504 with
@@ -95,6 +95,7 @@ None.
   exits by `os._exit(3)` still gives the generic failure. Because it subclasses
   `IsolatedExecutionFailed`, any code that catches the generic error still catches it.
 - Needs: S-1.
+- Done 2026-12-07: `pytest tests/test_bff_limits.py tests/test_limit_diagnostics.py` → 103 passed. Running out of CPU gives 504 with `X-Pytincture-Limit: BFF_ISOLATED_CPU_SECONDS` and value `1`. A child that calls `os._exit(3)` is still the generic failure. In the test the kill arrived mid-reply (`EOFError`), so likely failure 4 is exercised. On the S-1 code the 504 test fails. Full suite: 1535 passed, 1 skipped.
 
 ### [ ] S-3: Docs
 - Files: `docs/configuration.md` (a table row for `isolated_cpu_seconds`, and the
@@ -127,3 +128,4 @@ None.
   spike merges `main`.
 
 ## Decided while building
+- **D-5: `BFF_ISOLATED_CPU_SECONDS` joins the settings that limit diagnostics accept** (`limit_diagnostics._LIMITS`, labelled "Isolated BFF call exceeded its CPU-time limit", unit "CPU seconds"). Without it `limit_detail` rejects the setting. Browser and generated clients read the setting name from the headers, so they need no change. Cost if wrong: none.

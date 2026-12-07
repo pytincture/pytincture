@@ -36,6 +36,31 @@ class IsolatedExecutionFailed(RuntimeError):
     """Raised when isolated application code fails without leaking details."""
 
 
+class IsolatedCPULimitExceeded(IsolatedExecutionFailed):
+    """Raised when a child was stopped by its CPU-time limit (SIGXCPU)."""
+
+    def __init__(self, cpu_seconds: int):
+        super().__init__("isolated BFF call exceeded its CPU-time limit")
+        self.cpu_seconds = cpu_seconds
+
+
+def _cpu_limit_seconds(cpu_seconds: float) -> int:
+    return max(1, math.ceil(cpu_seconds))
+
+
+def _raise_if_out_of_cpu(process: Any, cpu_seconds: float) -> None:
+    """A child that hit RLIMIT_CPU exits by SIGXCPU, often mid-reply."""
+    import signal
+
+    try:
+        process.join(timeout=0.5)
+        exitcode = process.exitcode
+    except (AssertionError, OSError, ValueError):
+        return
+    if exitcode == -signal.SIGXCPU:
+        raise IsolatedCPULimitExceeded(_cpu_limit_seconds(cpu_seconds))
+
+
 _IPC_MAGIC = b"PTB1"
 _IPC_STATUS_OK = b"O"
 _IPC_STATUS_RESULT_LIMIT = b"L"
@@ -151,7 +176,7 @@ def _apply_process_limits(cpu_seconds: float, memory_bytes: int) -> None:
         import resource
     except ImportError:  # pragma: no cover - Windows has no resource module
         return
-    cpu_limit = max(1, math.ceil(cpu_seconds))
+    cpu_limit = _cpu_limit_seconds(cpu_seconds)
     _cpu_soft, cpu_hard = resource.getrlimit(resource.RLIMIT_CPU)
     if cpu_hard != resource.RLIM_INFINITY:
         cpu_limit = min(cpu_limit, cpu_hard)
@@ -344,6 +369,7 @@ class ProcessIsolatedBFFExecutor:
             else getattr(invocation, name)
             for name in ("result_max_bytes", "result_max_depth", "result_max_items")
         }
+        cpu_seconds = self.cpu_seconds if invocation.cpu_seconds is None else invocation.cpu_seconds
         self._acquire(invocation.subject)
         receiving: Connection | None = None
         sending: Connection | None = None
@@ -354,9 +380,7 @@ class ProcessIsolatedBFFExecutor:
                 target=_isolated_worker,
                 args=(sending, invocation),
                 kwargs={
-                    "cpu_seconds": self.cpu_seconds
-                    if invocation.cpu_seconds is None
-                    else invocation.cpu_seconds,
+                    "cpu_seconds": cpu_seconds,
                     "memory_bytes": self.memory_bytes,
                     **result_limits,
                 },
@@ -375,6 +399,7 @@ class ProcessIsolatedBFFExecutor:
                             max(result_limits["result_max_bytes"], _IPC_LIMIT_DIAGNOSTIC_BYTES) + _IPC_HEADER_BYTES
                         )
                     except (EOFError, OSError) as exc:
+                        _raise_if_out_of_cpu(process, cpu_seconds)
                         raise IsolatedExecutionFailed(
                             "invalid isolated BFF response"
                         ) from exc
@@ -391,6 +416,7 @@ class ProcessIsolatedBFFExecutor:
                         raise BFFResultLimitExceeded("BFF result limit exceeded")
                     raise IsolatedExecutionFailed("isolated BFF call failed")
                 if not process.is_alive():
+                    _raise_if_out_of_cpu(process, cpu_seconds)
                     raise IsolatedExecutionFailed("isolated BFF process exited")
         finally:
             try:

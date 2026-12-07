@@ -509,23 +509,37 @@ CPU_BOUND = """
 
 
 def cpu_outcome(http, method):
-    try:
-        response = call(http, method)
-    except RuntimeError:
-        return "failed"
-    return response.json() if response.status_code == 200 else response.status_code
+    response = call(http, method)
+    if response.status_code == 200:
+        return response.json()
+    return (response.status_code, response.headers.get("x-pytincture-limit"),
+            response.headers.get("x-pytincture-limit-value"))
 
 
 def test_isolated_cpu_limit_is_raised_and_lowered_per_method(tmp_path):
     write(tmp_path, CPU_BOUND)
     with client(tmp_path, bff_execution_mode="isolated-process", bff_isolated_cpu_seconds=1,
                 bff_limit_ceilings={"isolated_cpu_seconds": 4}) as http:
-        assert cpu_outcome(http, "plain") == "failed"
+        assert cpu_outcome(http, "plain") == (504, "BFF_ISOLATED_CPU_SECONDS", "1")
         assert cpu_outcome(http, "raised") == "done"
     write(tmp_path, CPU_BOUND)
     with client(tmp_path, bff_execution_mode="isolated-process", bff_isolated_cpu_seconds=4) as http:
         assert cpu_outcome(http, "plain") == "done"
-        assert cpu_outcome(http, "lowered") == "failed"
+        assert cpu_outcome(http, "lowered") == (504, "BFF_ISOLATED_CPU_SECONDS", "1")
+
+
+def test_other_child_exits_stay_generic_failures(tmp_path):
+    write(tmp_path, """
+        import os
+
+        @backend_for_frontend
+        class Demo:
+            def __init__(self, _user): pass
+            def dies(self): os._exit(3)
+    """)
+    with client(tmp_path, bff_execution_mode="isolated-process") as http:
+        with pytest.raises(RuntimeError, match="Isolated BFF execution failed"):
+            call(http, "dies")
 
 
 @pytest.mark.parametrize("config", [{}, {"bff_limits_lower_only": True,

@@ -117,6 +117,7 @@ from pytincture.backend.diagnostics import (
 )
 from pytincture.backend.execution import (
     IsolatedBFFInvocation,
+    IsolatedCPULimitExceeded,
     IsolatedExecutionFailed,
     IsolatedExecutionRejected,
     IsolatedExecutionTimeout,
@@ -4605,6 +4606,11 @@ async def class_call(
             raise HTTPException(status_code=504, detail=_bff_call_timeout_detail(request)) from exc
         except BFFResultLimitExceeded as exc:
             raise HTTPException(status_code=413, detail=exc.detail) from exc
+        except IsolatedCPULimitExceeded as exc:
+            raise HTTPException(
+                status_code=504,
+                detail=limit_detail("BFF_ISOLATED_CPU_SECONDS", exc.cpu_seconds, None, "execution"),
+            ) from exc
         except IsolatedExecutionFailed as exc:
             raise RuntimeError("Isolated BFF execution failed") from exc
         if request.scope.get("pytincture.return_raw_result"):
