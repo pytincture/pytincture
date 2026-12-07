@@ -60,8 +60,8 @@ its unique namespace at build time, or use APIs deliberately supplied by the
 platform. Never install conflicting packages over the platform's initial bundle.
 The server checks pure-Python wheel tags, bounded archive sizes, path traversal,
 symlinks, overlapping files, top-level modules named like standard-library
-modules or `pytincture`, and the packaged backend inventory. With
-`sandbox=True` the worker never puts the release on its import path; only the
+modules or `pytincture`, and the packaged backend inventory. With the sandbox
+on (the default) the worker never puts the release on its import path; only the
 confined fork server and its children can import release code. The browser
 checks runtime compatibility, total file hash/size, and existing module names
 before extracting or importing code. Hashes prove consistency with the supplied
@@ -238,6 +238,49 @@ await manager.activate("customer-orders", previous_release_id)
 The worker health check proves service startup; validate business behavior in your
 review pipeline. Activation is not a substitute for testing the app's operations.
 
+### Sandboxing and declared access
+
+`LiveMicroappManager` runs each release's BFF calls in sandboxed child processes
+by default. Each child is confined by Landlock and seccomp. It can't read
+PyTincture's files or secrets, open network connections, or start processes,
+and it gets a private scratch folder per call. `start()` refuses to run on a
+kernel without Landlock, and names the opt-out:
+
+```python
+manager = LiveMicroappManager(store, config)                  # sandboxed
+manager = LiveMicroappManager(store, config, sandbox=False)   # unconfined, e.g. development on macOS
+```
+
+An app that needs more, such as a shared folder, an environment variable, a TCP
+port or a preloaded driver, declares it in its manifest when the backend wheel is
+built (see [packaged microapps](packaged-microapps.md#build-a-versioned-app-wheel)).
+The platform reads the request before approving it, and grants it at install:
+
+```python
+from pytincture.microapps import read_sandbox_request
+
+request = read_sandbox_request(backend)   # checks the SHA-256; nothing is unpacked or imported
+# {"read_paths": ["/srv/shared/reports"], "write_paths": [], "environment": ["REPORTS_API_URL"],
+#  "tcp_connect_ports": [8000], "preload": ["reports_driver"]}
+release = await manager.install("reports", backend, browser, approval_id=record_id,
+                                sandbox_policy=approved_subset_of_request)
+```
+
+A grant can be the declared value, or for paths a folder inside a declared one.
+A read grant may sit inside a declared read or write path, and a write grant only
+inside a declared write path. Anything else is refused, at install and again at
+every `start()`, before a worker starts, for example:
+
+```text
+Microapp reports release 0.3.0 is granted access it doesn't declare:
+environment: SECRET_KEY
+```
+
+Declaring access grants nothing by itself: without `sandbox_policy`, a release
+gets no extras. Sandboxed children all run as PyTincture's user, so the kernel
+is the only boundary. Use this for in-house and reviewed apps, not untrusted
+third-party code.
+
 ## Browser integration with the existing fast bundle
 
 `runTinctureApp()` still returns its existing Pyodide runtime. Pass it to the
@@ -290,7 +333,7 @@ args=[], kwargs={}, {raw})` makes the same request for a `@bff_stream` method an
 returns a reader: `next()` resolves to a JSON string, `{"done": false, "value": ...}`
 or `{"done": true}`, and `close()` stops the stream and aborts the request. NDJSON
 streams give one value per item; raw streams give text as it arrives, with no item
-boundaries. Streams also work with `sandbox=True`. The microapp wheel generator binds its
+boundaries. Streams also work in sandboxed microapps. The microapp wheel generator binds its
 proxies to these APIs; existing whole-app proxies are not silently retargeted. Arbitrary
 HTTP methods need a later context extension. `context.addCleanup(fn)`
 registers teardown callbacks; normal Pyodide `create_proxy`/destroy rules still

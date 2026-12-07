@@ -5,6 +5,12 @@ set when a release is published.
 
 ## Unreleased
 
+- Live microapps now run their BFF calls sandboxed by default.
+  `LiveMicroappManager(..., sandbox=False)` opts out, and `start()` names it on a
+  kernel without Landlock. A microapp declares the access it needs in its
+  manifest (`build_app_manifest(..., sandbox=...)`, `--sandbox FILE`). The
+  manager refuses a grant beyond that declaration at install and at start, and
+  `read_sandbox_request()` shows reviewers the request before approval (#430).
 - Run `@bff_stream` methods in `isolated-process` and `sandboxed-process`
   modes instead of refusing them with 501. Each stream has its own child for
   its whole length; bodies match trusted mode, and a disconnect, timeout or

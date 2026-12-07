@@ -162,7 +162,7 @@ the spike in draft PR #441.
 - Needs: S-3.
 - Done 2026-12-07 (run approved by the user): `CONTAINER_ENGINE=podman demo/microapp-sandbox/run.sh on`, then `check.cjs` → exit 0 (Linux 7.3, Landlock ABI 11, rootless Podman). Standard and system each got 22 of 22 as expected; the system app now declares `SYSTEM_POLICY`. The new check passed: `install.py overgrant` was refused with 400, "Microapp overgrant-probe release 0.1.0 is granted access it doesn't declare:" followed by its read path, environment name, port and preload lines. Container removed afterwards with `podman rm -f pytincture-sandbox-demo`.
 
-### [ ] S-5: Docs
+### [x] S-5: Docs
 - Files:
   - `docs/live-microapps.md` (the default, the opt-out, declarations, reviewing
     with `read_sandbox_request`);
@@ -171,6 +171,7 @@ the spike in draft PR #441.
   - `CHANGELOG.md`.
 - Check: docs, configuration and contract tests pass.
 - Needs: S-4.
+- Done 2026-12-07: `docs/live-microapps.md` gets a new "Sandboxing and declared access" section (the default, the opt-out, `read_sandbox_request`, the grant rules, the error, and the same-user caveat from #430 Q6), and two `sandbox=True` mentions now describe the default. Also updated: `docs/packaged-microapps.md` (`--sandbox` and the `sandbox` key), `docs/public-api.md` and `CHANGELOG.md`. The demo README was updated in S-4. Docs, configuration and contract tests → 346 passed, 1 skipped.
 
 ## Likely failures
 1. Flipping the default makes existing tests run sandboxed, where some rely on
