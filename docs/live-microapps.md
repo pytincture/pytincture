@@ -136,9 +136,10 @@ The Python API is
 namespace=..., entrypoint=..., files=(), resources=())`, returning `BrowserArtifact`.
 Only selected resources and statically discovered UI imports are copied. Vendor
 compatible browser dependencies into that app resource tree. UI entrypoints and
-BFF classes must be in separate modules. The first generated transport supports
-non-streaming POST methods; await async server methods or generated `*_async`
-methods. Unsupported methods, dynamic imports and unsafe public declarations
+BFF classes must be in separate modules. Generated proxies support POST methods,
+including `@bff_stream` methods, which return an async iterator as in other
+browser builds (`async for item in Data().feed():`); await async server methods or
+generated `*_async` methods. Unsupported methods, dynamic imports and unsafe public declarations
 fail the build rather than falling back to copying backend source. Existing
 hand-built browser wheels using `context.callBff` remain supported.
 
@@ -281,9 +282,14 @@ async def unmount(context):
 ```
 
 `context.callBff(module, class_name, method, args=[], kwargs={})` currently supports
-JSON POST calls to that exact release. The microapp wheel generator binds its
-proxies to this API; existing whole-app proxies are not silently retargeted. Streaming and
-arbitrary HTTP methods need a later context extension. `context.addCleanup(fn)`
+JSON POST calls to that exact release. `context.streamBff(module, class_name, method,
+args=[], kwargs={}, {raw})` makes the same request for a `@bff_stream` method and
+returns a reader: `next()` resolves to a JSON string, `{"done": false, "value": ...}`
+or `{"done": true}`, and `close()` stops the stream and aborts the request. NDJSON
+streams give one value per item; raw streams give text as it arrives, with no item
+boundaries. Streams also work with `sandbox=True`. The microapp wheel generator binds its
+proxies to these APIs; existing whole-app proxies are not silently retargeted. Arbitrary
+HTTP methods need a later context extension. `context.addCleanup(fn)`
 registers teardown callbacks; normal Pyodide `create_proxy`/destroy rules still
 apply to other callbacks retained by DOM/widget APIs. Unmounting clears the host
 container and runs cleanup, but does not pretend to unload Python modules safely.

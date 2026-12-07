@@ -1,6 +1,6 @@
 # Streaming BFFs in the microapp sandbox
 
-Status: approved 2026-12-07
+Status: built 2026-12-07 (approved the same day)
 
 `@bff_stream` methods work in the `sandboxed-process` mode (#430), with the behaviour they have today. Each `yield` reaches the browser while the generator is still running, and a normal finish closes the HTTP response. App code still uses `@bff_stream` and `yield`, sync or async. Stephen asked for this on #430 (2026-12-07). Today a stream in isolated or sandboxed mode gets HTTP 501.
 
@@ -175,7 +175,7 @@ Status: approved 2026-12-07
 - Needs: S-3, S-4, S-5
 - Done 2026-12-07: `npx playwright test --config playwright.microapps.config.mjs` → 2 passed, 4 runs in a row (Landlock ABI 11 here). The stream app's browser wheel comes from the real `build_browser_wheel`, so the bridge's `Stream` runs in real Pyodide. Against the proxy from before S-4, step 5 fails (three children still running after 2 s). Not yet run in CI: the spike branch has no PR, and CI runs only on PRs, `main` or a manual dispatch. Full pytest: 1573 passed, 1 skipped.
 
-### [ ] S-7: Docs and changelog
+### [x] S-7: Docs and changelog
 - Files:
   - `docs/bff-guide.md`: streaming in isolated and sandboxed modes; the CPU limit (D-8, #436); what a crash looks like
   - `docs/live-microapps.md`: streaming microapps
@@ -184,6 +184,7 @@ Status: approved 2026-12-07
   - a status comment on #430
 - Check: the docs tests and `tests/test_contracts.py` pass; the #430 comment is posted.
 - Needs: S-6
+- Done 2026-12-07: `bff-guide.md` (a new section, "Streams in isolated and sandboxed modes"), `production-deployment.md` (it said isolated mode doesn't stream), `live-microapps.md` (`streamBff` and generated stream proxies), the demo README and `CHANGELOG.md`. Docs and contract tests: 14 passed. Full suite: 1573 passed, 1 skipped. The #430 comment follows this commit.
 
 ## Likely failures
 

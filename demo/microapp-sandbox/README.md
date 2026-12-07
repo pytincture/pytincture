@@ -253,7 +253,8 @@ approach runs existing BFF code unchanged.
 - **Per-call imports:** each call imports the BFF module again. Now that the
   fork server confines itself first, it could also import the BFF module once
   (as it does for `preload` libraries), with each call forked from there.
-- **Streaming:** not supported, as in the existing isolated mode.
+- **Streaming:** supported. Each stream runs in one sandboxed child for its
+  whole length (see the BFF guide). Its CPU limit covers the whole stream.
 - **Permissions in the browser UI:** BFF code can read them; the microapp's
   browser code currently has to ask its BFF.
 - **The worker still holds the session secret** (it verifies sessions). The

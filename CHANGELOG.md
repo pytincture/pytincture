@@ -5,6 +5,12 @@ set when a release is published.
 
 ## Unreleased
 
+- Run `@bff_stream` methods in `isolated-process` and `sandboxed-process`
+  modes instead of refusing them with 501. Each stream has its own child for
+  its whole length; bodies match trusted mode, and a disconnect, timeout or
+  limit stops the child. Generated microapp proxies and `context.streamBff`
+  can read streams, and the microapp host now notices a browser leaving while
+  a stream waits between items (#430).
 - Support Python 3.15 alongside 3.13 and 3.14, and run the unit tests on it
   in CI. The browser runtime stays on Pyodide's Python 3.13 (#431).
 - Send an expired browser session to the application login page when the page
