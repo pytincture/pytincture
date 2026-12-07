@@ -246,10 +246,16 @@ approach runs existing BFF code unchanged.
   makes it weaker than a separate container.
 - **Network:** blocked unless a system policy grants TCP ports. Landlock can
   allow chosen ports but not chosen hosts, so per-host rules need an egress proxy.
-- **Shared scratch:** one scratch folder per release, shared by all users'
-  calls. There is no disk quota.
-- **Process count:** children may still fork (threads need clone). Only allowing
-  thread-style clones would stop fork bombs.
+- **Scratch:** each call gets its own folder, deleted when the call ends, and
+  may use 128 MiB in up to 10,000 entries (`BFF_SANDBOX_SCRATCH_MAX_BYTES`,
+  `_MAX_FILES`). One larger file fails to write. A call over either total is
+  stopped, but it's measured every 0.2 s, so a fast writer can go over by what
+  it writes in that time, and concurrent calls each have their own allowance.
+  Folders a system app is granted (`write_paths`) aren't limited. Nothing
+  persists between calls unless the platform grants a folder.
+- **Processes:** children can start threads but not processes, so there are no
+  fork bombs and nothing outlives its call. The number of threads is bounded
+  only by the memory limit (about 120 at 1 GiB) and the CPU limit.
 - **Per-call imports:** each call imports the BFF module again. Now that the
   fork server confines itself first, it could also import the BFF module once
   (as it does for `preload` libraries), with each call forked from there.

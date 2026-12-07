@@ -11,6 +11,10 @@ set when a release is published.
   limit stops the child. Generated microapp proxies and `context.streamBff`
   can read streams, and the microapp host now notices a browser leaving while
   a stream waits between items (#430).
+- Experimental sandboxed BFF children can no longer start processes, only
+  threads. Each call gets its own scratch folder, deleted afterwards, and
+  limited by `BFF_SANDBOX_SCRATCH_MAX_BYTES` and `BFF_SANDBOX_SCRATCH_MAX_FILES`
+  (#430).
 - Support Python 3.15 alongside 3.13 and 3.14, and run the unit tests on it
   in CI. The browser runtime stays on Pyodide's Python 3.13 (#431).
 - Send an expired browser session to the application login page when the page

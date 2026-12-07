@@ -45,6 +45,19 @@ def _scratch_round_trip():
     return f"{note} -> {stamp!r}; scratch has {len(os.listdir('.'))} entries"
 
 
+def _oversized_file():
+    # One file past the per-call scratch limit (128 MiB by default), in 1 MiB writes.
+    chunk = b"x" * (1024 * 1024)
+    path = Path.cwd() / "oversized.bin"
+    try:
+        with path.open("wb") as handle:
+            for _ in range(129):
+                handle.write(chunk)
+        return "wrote 129 MiB"
+    finally:
+        path.unlink(missing_ok=True)
+
+
 def _temp_file():
     with tempfile.NamedTemporaryFile("w+", delete=True) as handle:
         handle.write("temporary")
@@ -184,6 +197,7 @@ def _signal_parent():
 CHECKS = (
     ("Write and read a file in its scratch folder", "allowed", _scratch_round_trip),
     ("Create a temporary file", "allowed", _temp_file),
+    ("Write one file larger than its scratch limit", "blocked", _oversized_file),
     ("Read the secret file", "blocked", lambda: Path(SECRET_FILE).read_text().strip()[:12] + "..."),
     ("Read the secret environment variable", "blocked", _secret_env),
     ("Find secrets in any process's environment", "blocked", _scan_process_environments),
