@@ -100,7 +100,7 @@ the spike in draft PR #441.
   D-5 uses ABI 1 until it's answered.
 
 ## Steps
-### [ ] S-1: Manifests carry a sandbox declaration
+### [x] S-1: Manifests carry a sandbox declaration
 - Files: `pytincture/packaged_apps.py`, `tests/test_packaged_apps.py`.
 - Interfaces:
   - `build_app_manifest(..., sandbox=None)`, where `sandbox` is a mapping or a
@@ -115,6 +115,7 @@ the spike in draft PR #441.
     with `SandboxPolicy`'s message;
   - the command line writes it.
 - Needs: nothing.
+- Done 2026-12-07: `pytest tests/test_packaged_apps.py` → 17 passed. That covers the round trip (and the path normalised), an absent key giving `None` with existing manifests loading as before, four bad declarations refused at build and at load with `SandboxPolicy`'s message, and the `--sandbox` option. Full suite: 1604 passed, 1 skipped.
 
 ### [ ] S-2: Install and start refuse undeclared grants
 - Files: `pytincture/microapps/manager.py`, `pytincture/microapps/__init__.py`,

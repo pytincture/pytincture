@@ -44,10 +44,23 @@ def _digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def _sandbox_declaration(value):
+    """The access a microapp asks for in a sandbox, as a SandboxPolicy."""
+    from .backend.sandbox import SandboxPolicy
+
+    return SandboxPolicy.from_value(value)
+
+
 def build_app_manifest(modules_path, application, *, requires_pytincture=">=1.0.2,<2",
-                       bff_manifest=None):
-    """Inventory a dedicated app resource directory before building its wheel."""
+                       bff_manifest=None, sandbox=None):
+    """Inventory a dedicated app resource directory before building its wheel.
+
+    ``sandbox`` declares the access a live microapp needs when sandboxed: the
+    same keys as ``SandboxPolicy``. The platform grants it at install, and
+    never more than this.
+    """
     validate_application_name(application)
+    declaration = None if sandbox is None else _sandbox_declaration(sandbox).to_dict()
     SpecifierSet(requires_pytincture)
     root = Path(modules_path).absolute()
     _file(root, f"{application}.py")
@@ -65,6 +78,8 @@ def build_app_manifest(modules_path, application, *, requires_pytincture=">=1.0.
     document = {"schema": 1, "application": application,
                 "requires_pytincture": requires_pytincture,
                 "bff_manifest": bff_manifest, "files": files}
+    if declaration is not None:
+        document["sandbox"] = declaration
     target = root / MANIFEST
     if target.is_symlink():
         raise ValueError("Manifest must not be a symlink")
@@ -79,6 +94,8 @@ class PackagedApplication:
     application: str
     modules_path: Path
     bff_manifest: Path | None
+    # What the app declares it needs when sandboxed; None when it declares nothing.
+    sandbox: object = None
 
 
 def load_packaged_app(distribution, *, expected_version=None, path=None):
@@ -117,8 +134,10 @@ def _load_distribution(dist, *, expected_version=None):
     if manifest_path.stat().st_size > 4 * 1024 * 1024:
         raise ValueError("App manifest exceeds 4 MiB")
     doc = json.loads(manifest_path.read_text())
-    if not isinstance(doc, dict) or set(doc) != {"schema", "application", "requires_pytincture", "bff_manifest", "files"} or type(doc["schema"]) is not int or doc["schema"] != 1:
+    keys = {"schema", "application", "requires_pytincture", "bff_manifest", "files"}
+    if not isinstance(doc, dict) or set(doc) - {"sandbox"} != keys or type(doc["schema"]) is not int or doc["schema"] != 1:
         raise ValueError("Invalid packaged app manifest schema")
+    sandbox = _sandbox_declaration(doc["sandbox"]) if "sandbox" in doc else None
     validate_application_name(doc["application"])
     if __version__ not in SpecifierSet(doc["requires_pytincture"]):
         raise ValueError("Microapp requires a different Pytincture version")
@@ -148,7 +167,7 @@ def _load_distribution(dist, *, expected_version=None):
     if bff is not None and (not isinstance(bff, str) or bff not in files):
         raise ValueError("BFF manifest is not inventoried")
     return PackagedApplication(dist.metadata["Name"], dist.version, doc["application"], root,
-                               _file(root, bff) if bff else None)
+                               _file(root, bff) if bff else None, sandbox)
 
 
 def create_packaged_app(distribution, config=None, *, expected_version=None, path=None):
@@ -179,10 +198,15 @@ def main():
     parser.add_argument("--application", required=True)
     parser.add_argument("--requires-pytincture", default=">=1.0.2,<2")
     parser.add_argument("--bff-manifest")
+    parser.add_argument("--sandbox", metavar="FILE",
+                        help="JSON file declaring the access the app needs when sandboxed")
     args = parser.parse_args()
+    sandbox = None
+    if args.sandbox is not None:
+        sandbox = json.loads(Path(args.sandbox).read_text())
     print(build_app_manifest(args.modules_path, args.application,
                             requires_pytincture=args.requires_pytincture,
-                            bff_manifest=args.bff_manifest))
+                            bff_manifest=args.bff_manifest, sandbox=sandbox))
 
 
 if __name__ == "__main__":
