@@ -1,0 +1,198 @@
+# Streaming BFFs in the microapp sandbox
+
+Status: approved 2026-12-07
+
+`@bff_stream` methods work in the `sandboxed-process` mode (#430), with the behaviour they have today. Each `yield` reaches the browser while the generator is still running, and a normal finish closes the HTTP response. App code still uses `@bff_stream` and `yield`, sync or async. Stephen asked for this on #430 (2026-12-07). Today a stream in isolated or sandboxed mode gets HTTP 501.
+
+## Today
+
+- **Trusted streaming:**
+  - `pytincture/backend/app.py` (BFF call path, around line 4650) calls the method and hands the generator to `as_streaming_response` (`backend/streaming.py:508`).
+  - Inside that, `limited_async_stream` / `limited_thread_stream` enforce `BFF_STREAM_MAX_SECONDS`, `_IDLE_TIMEOUT_SECONDS`, `_MAX_BYTES` and `_MAX_ITEMS`.
+  - `BoundedStreamingResponse` enforces `BFF_STREAM_WRITE_TIMEOUT_SECONDS`.
+  - The per-method values come from `@bff_limits` (`limits.stream_*`).
+  - A limit or a timeout ends the stream normally. An exception from the generator aborts the response.
+  - `request.state.bff_stream_owns_slot` keeps the app-level BFF slot until the stream finishes.
+- **Isolated and sandboxed calls:** `app.py:4577` returns 501 for streams. Otherwise it builds an `IsolatedBFFInvocation` and calls `BFF_ISOLATED_EXECUTOR.execute`.
+  - The executor (`backend/execution.py`) starts one child through `_start_child`. The sandboxed version gets the child from the fork server (`backend/sandbox.py`, `SandboxForkServer.launch`).
+  - The child runs `_isolated_worker`, which sends one `PTB1` frame: `O`, `L` or `F`.
+  - Admission is `_acquire` / `_release` (`BFF_ISOLATED_MAX_CONCURRENCY`, `_MAX_PER_USER`).
+  - The fork server kills a child at its `deadline`.
+- **Microapp path:** browser → host proxy (`microapps/host.py:248`) → the release's worker (`microapps/worker.py`, `create_app` in sandboxed mode) → sandboxed child.
+  - The proxy already forwards response chunks as they arrive (`aiter_raw`).
+  - The proxy doesn't watch for the browser disconnecting.
+- **Browser:**
+  - The microapp context (`frontend/microapps.js:312`) has `callBff` but no `streamBff`.
+  - The generated microapp bridge (`microapps/browser_wheel.py`, `_BRIDGE`) has a `Stream` class that raises.
+  - The wheel builder rejects stream methods (`browser_wheel.py:197`).
+  - The normal app path already has `createBffStreamCaller` (`frontend/browser-runtimes.js:284`) and the Python `Stream` iterator (`browser_templates/bff.py.txt`).
+- **Must not change:** trusted-mode streaming, the NDJSON and raw wire formats, and ordinary (non-stream) isolated and sandboxed calls.
+
+## Decisions
+
+- **D-1: One child per stream, kept for the stream's whole life.** The child holds one admission slot (`BFF_ISOLATED_MAX_CONCURRENCY` and per-user) until the stream ends. A slow stream ties up a slot for as long as it runs, which is also how the app-level BFF slot works today. (Stephen)
+- **D-2: The child serializes; the host counts, checks and forwards.**
+  - The child encodes each item with `serialize_stream_item`, using the method's stream limits, and sends the bytes.
+  - The host never deserializes child data. It forwards the bytes unchanged through `as_streaming_response` in raw mode, and that mode is what counts items and bytes and applies the time limits.
+  - The child is untrusted, so the host's count is the one that matters; the child's checks only stop it early.
+  - The cost: depth limits are checked in the child only. A child that skipped them can only send deeply nested JSON to its own browser code. (Claude)
+- **D-3: Frame protocol.** New `PTB1` statuses on the existing connection, with the same length-prefixed framing:
+  - `S`: started. The method returned an iterator; no payload.
+  - `I`: one item; the payload is the serialized record.
+  - `E`: normal end.
+
+  `L` and `F` keep their meaning. Before `S`, the existing call timeout and HTTP errors apply (504, 503, 413, 500). After `S`, only the stream limits apply. (Claude)
+- **D-4: How the host checks frames.**
+  - Each `I` frame must fit within the remaining `BFF_STREAM_MAX_BYTES` and 8 MiB (the browser's record cap), plus the header.
+  - In NDJSON mode it must be valid UTF-8, end with exactly one `\n`, and contain no other newline.
+  - A frame that breaks a rule is treated like a crash (D-5). The host doesn't parse the JSON. (Claude)
+- **D-5: Crash and normal finish are told apart, and a crash looks like a crash.**
+  - `E`: the stream completes normally (`bff.stream.finish reason=complete`).
+  - End of file without `E`, an `F` frame, a bad frame, or the child exiting: logged as `reason=failed`, and the host raises inside the stream, so the response is aborted. The browser's `async for` then raises, as when a trusted generator raises today.
+  - A limit or timeout ends the response normally, as it does today. (Claude)
+- **D-6: Backpressure comes from pulling.** The host reads the next frame only when the response asks for the next item. A slow browser leaves the socket full and the child blocked in `send`; nothing is queued in host memory. (Claude)
+- **D-7: Cleanup on every exit path.** The stream iterator's `aclose()`, which runs on normal end, limit, timeout, disconnect or error, does all of this:
+  - closes the connection
+  - sends SIGTERM to the child, then SIGKILL after 1 s
+  - reaps it without blocking the event loop
+  - releases the admission slot
+
+  It runs exactly once. (Stephen)
+- **D-8: The child's deadline covers the stream.**
+  - For a stream, the fork server's `deadline` is the remaining call time, plus the method's `stream_max_seconds`, plus 5 s of grace.
+  - The host enforces the precise limits. The deadline is only the backstop if the host dies.
+  - The CPU limit (`BFF_ISOLATED_CPU_SECONDS`, an `RLIMIT_CPU`) still covers the whole child, so a CPU-heavy stream ends at 30 CPU-seconds by default. That's documented and linked to #436 rather than changed here. (Claude)
+- **D-9: `isolated-process` mode gets streaming too.** It shares the executor and worker code, so a stream behaves the same with or without the sandbox. The cost is a larger test matrix. (Claude; Q-1)
+- **D-10: The host proxy watches for the browser disconnecting.**
+  - `microapps/host.py` watches `receive()` for `http.disconnect` while it forwards a response, and closes the upstream request to the worker when that happens. The worker's `StreamingResponse` then sees the disconnect and D-7 runs.
+  - Without this, a BFF that is waiting between items keeps its child until the idle timeout. (Claude)
+- **D-11: Return values the sandbox can't stream are refused.**
+  - A `@bff_stream` method returning a Starlette `StreamingResponse` gets `F` from the child, which becomes a 500 before `S`, because the object can't cross processes.
+  - Other non-iterator values are wrapped as `as_streaming_response` does today: a `str`, `bytes`, `dict` or other non-iterable becomes one item. (Claude)
+- **D-12: The browser reuses the existing stream reader.**
+  - The line-splitting reader in `createBffStreamCaller` moves into a shared `readBffStream(response, {raw}, abort)` in `browser-runtimes.js`.
+  - `microapps.js` imports it for `context.streamBff(module, className, method, args, kwargs, {raw})`, which uses the same versioned `classcall` URL, CSRF header and envelope rules as `callBff`.
+  - The microapp bridge's `Stream` matches `browser_templates/bff.py.txt`, but calls `_context.streamBff`. (Claude)
+
+## Open questions
+
+- **Q-1 (Stephen):** is it OK that `isolated-process` mode gets streaming too (D-9)? It costs nothing extra in the code. Nothing waits for the answer. If he says no, S-3 keeps the 501 for that mode.
+
+## Steps
+
+### [ ] S-1: The child sends a stream as frames
+- Files:
+  - `backend/execution.py`: `_isolated_worker`, plus a new `_stream_worker` path chosen by `invocation.operation["stream"]["enabled"]`
+  - `tests/test_isolated_streaming.py` (new)
+- Interfaces:
+  - The new `PTB1` statuses `S`, `I` and `E` (D-3).
+  - `IsolatedBFFInvocation` gains `stream_limits: dict | None`, holding `max_bytes`, `max_items` and `max_depth`, plus `raw: bool`.
+- Values: the per-item cap is `min(remaining stream bytes, 8 MiB)`. Sync generators run directly. Async generators run under one `asyncio.run`, which closes the generator in `finally`.
+- Check: `uv run python -m pytest tests/test_isolated_streaming.py -q`, which drives `_isolated_worker` over a real `multiprocessing.Pipe` and covers:
+  - a sync and an async generator: `S`, `I`, `I`, `E`, with the same bytes as `serialize_stream_item`
+  - raw `str` and raw `bytes`
+  - a raise after one item gives `I` then `F`
+  - item and byte limits stop the child early with `L`
+  - a `StreamingResponse` return gives `F` before `S`
+- Needs: nothing
+
+### [ ] S-2: The host turns a child into a bounded async stream
+- Files:
+  - `backend/execution.py`: `ProcessIsolatedBFFExecutor.open_stream`, inherited by `SandboxedBFFExecutor`
+  - `tests/test_isolated_streaming.py`
+- Interfaces: `async def open_stream(invocation) -> IsolatedBFFStream`.
+  - It acquires the slot, starts the child and waits for `S` within `invocation.wall_time_seconds`.
+  - It raises `IsolatedExecutionRejected`, `IsolatedExecutionTimeout`, `BFFResultLimitExceeded` or `IsolatedExecutionFailed` before `S`.
+  - `IsolatedBFFStream` is an async iterator of `bytes` with `aclose()` (D-7).
+  - Frames are read on the event loop with `loop.add_reader` on the connection's file descriptor, not one thread per stream.
+- Values: frame checks (D-4); termination is SIGTERM, then SIGKILL after 1 s.
+- Check: the pytest file also covers:
+  - a crash mid-stream raises `IsolatedExecutionFailed` (and so does end of file without `E`)
+  - `aclose()` while the child is blocked in `send` or `sleep` leaves no child process within 2 s and frees the slot (`active_users` is empty)
+  - oversized and multi-line frames count as failures
+  - a child that never sends `S` times out with the call timeout
+- Needs: S-1
+
+### [ ] S-3: The BFF route streams in isolated and sandboxed modes
+- Files:
+  - `backend/app.py`: replace the 501 at line 4577 with `open_stream` plus `_as_streaming_response`, using raw passthrough and the operation's media type, with `bff_stream_owns_slot` as today
+  - `backend/sandbox.py`: the stream deadline (D-8) in `launch`
+  - `tests/test_isolated_streaming.py`
+- Values: the response headers and media type match trusted mode. `reason=failed` is logged for crashes (D-5).
+- Check: HTTP tests with `TestClient` in `isolated-process` mode, using the same streaming BFF in each mode:
+  - **Parity:** NDJSON and raw bodies are byte-identical to trusted mode.
+  - **Timeouts:** the stream stops at `BFF_STREAM_MAX_SECONDS` and the idle timeout, and the child is gone afterwards.
+  - **Limits:** `@bff_limits(stream_max_items=2)` ends after two items.
+  - **Disconnect:** closing the client early leaves no child.
+  - **Ordinary calls:** a non-stream call still returns JSON.
+
+  The same tests run in `sandboxed-process` mode when `landlock_abi() > 0`, and are skipped with that reason otherwise. Then the full suite: `uv run python -m pytest -q` passes.
+- Needs: S-2
+
+### [ ] S-4: The host proxy closes upstream when the browser goes away
+- Files:
+  - `microapps/host.py` (D-10)
+  - `tests/test_live_microapps.py`
+- Check: a test drives a live worker whose stream BFF yields one item and then waits. The ASGI client disconnects after the first chunk. Within 2 s:
+  - the worker's child has exited
+  - the next ordinary call from that release succeeds
+- Needs: S-3
+
+### [ ] S-5: Generated microapp proxies can consume streams
+- Files:
+  - `frontend/browser-runtimes.js` (`readBffStream`)
+  - `frontend/microapps.js` (`streamBff`)
+  - `microapps/browser_wheel.py` (bridge `Stream`; remove the stream rejection, but keep the POST requirement)
+  - `frontend/tests/microapps.test.mjs`
+  - `tests/test_microapp_browser_wheel.py`
+  - the regenerated `frontend/dist/*` bundles and integrity manifest (`generate-integrity-manifest.mjs`), never edited by hand
+- Interfaces: `context.streamBff(module, className, method, args = [], kwargs = {}, {raw} = {})` returns the same `{next, close}` reader as `createBffStreamCaller`.
+- Check:
+  - `npm test` in `pytincture/frontend`: `streamBff` splits NDJSON, passes raw text through, and closes the fetch when the reader closes.
+  - pytest: a wheel with a stream method builds, and its stub uses the bridge's `Stream`.
+  - The `existing release` and `contracts` tests still pass.
+- Needs: nothing (it can be built in parallel with S-1 to S-4)
+
+### [ ] S-6: End-to-end in real Pyodide with a sandboxed wheel
+- Files:
+  - `tests/live_microapp_server.py`: a second, sandboxed manager (`LiveMicroappManager(..., sandbox=True)`) and its app, plus test-only endpoints that set and read gate files in the release's scratch folder
+  - `tests/test_live_microapps.py` (`artifacts`): a stream app whose BFF yields `"first"`, writes `waiting`, polls for `go`, yields `"second"` and finishes. A second method in the same class is an ordinary JSON call.
+  - `frontend/e2e-tests/live-microapps.spec.mjs`: a new test
+- Check: `npx playwright test --config playwright.microapps.config.mjs`, as run by CI's "Live microapp browser and BFF acceptance" job. The test:
+  1. installs while the page is open
+  2. sees `first` rendered while `waiting` exists and `go` doesn't
+  3. sets `go`
+  4. sees `second` and the stream finishing
+  5. **early close:** opens the stream again and closes it after `first`; within 2 s no child of that worker remains (the fixture checks the PIDs the child wrote to scratch)
+  6. makes an ordinary JSON call that returns its value
+
+  The fixture logs the Landlock ABI, and the test fails, rather than skipping, if the sandbox is unavailable.
+- Needs: S-3, S-4, S-5
+
+### [ ] S-7: Docs and changelog
+- Files:
+  - `docs/bff-guide.md`: streaming in isolated and sandboxed modes; the CPU limit (D-8, #436); what a crash looks like
+  - `docs/live-microapps.md`: streaming microapps
+  - `CHANGELOG.md`
+  - `demo/microapp-sandbox/README.md`: streaming is no longer a known gap
+  - a status comment on #430
+- Check: the docs tests and `tests/test_contracts.py` pass; the #430 comment is posted.
+- Needs: S-6
+
+## Likely failures
+
+1. **A child is blocked writing to a full socket when the browser leaves:** `aclose()` must still kill it, because it doesn't wait for a reply. Covered in S-2 (`aclose()` while blocked in `send`).
+2. **The browser disconnects while the BFF waits between items:** nothing is written, so neither the worker nor the child notices until the idle timeout. Fixed by D-10, checked in S-4 and S-6 (cleanup within 2 s).
+3. **A proxy or middleware buffers the response, so `first` only arrives at the end:** S-6 shows `first` while the BFF is still waiting, so buffering anywhere on the path fails the test.
+4. **The CI runner has no Landlock or libseccomp:** the sandboxed e2e fails with the ABI it logged (S-6), and the sandboxed HTTP tests skip with the reason (S-3). If that happens, add an open question about CI rather than weakening the e2e.
+5. **Two `aclose()` calls race (disconnect plus timeout):** the slot is released twice, or a reused child is killed. `aclose()` runs once (D-7). S-2 calls it twice and checks `active_users`.
+
+## Not doing
+
+- Streaming over MCP, or from Lambda.
+- A separate CPU limit for streams (#436 covers it).
+- Returning Starlette `StreamingResponse` objects from isolated or sandboxed BFFs (D-11).
+- Synchronous iteration of streams in browser code. Generated proxies stay `async for`, as today.
+- The other open questions in #430 (kernels, runtimes, declared access, network and so on).
+
+## Decided while building
