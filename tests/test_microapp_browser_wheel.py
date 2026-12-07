@@ -169,11 +169,88 @@ def test_builder_refuses_public_declarations_that_cross_backend_boundary(tmp_pat
 
 
 def test_builder_refuses_unsupported_transport_before_publishing(tmp_path):
-    bff = BFF.replace('import backend_for_frontend', 'import backend_for_frontend, bff_stream')
-    bff = bff.replace('    def read(', '    @bff_stream\n    def read(')
+    bff = BFF.replace('import backend_for_frontend', 'import backend_for_frontend, bff_http_methods')
+    bff += '    @bff_http_methods("GET")\n    def ping(self):\n        return 1\n'
     backend = private_app(tmp_path, bff=bff)
-    with pytest.raises(ValueError, match='non-streaming POST'): build(tmp_path, backend)
+    with pytest.raises(ValueError, match='POST methods only'): build(tmp_path, backend)
     assert not (tmp_path / 'public').exists()
+
+
+STREAM_BFF = BFF.replace('import backend_for_frontend', 'import backend_for_frontend, bff_stream') + \
+    """    @bff_stream()
+    def feed(self, count: int):
+        for n in range(count):
+            yield {'n': n}
+    @bff_stream(raw=True)
+    def text(self, *parts):
+        yield from parts
+"""
+STREAM_UI = """from services import Data
+async def mount(context):
+    seen = [item['n'] async for item in Data().feed(3)]
+    # Raw streams have no record boundaries, so only the joined text is fixed.
+    seen.append(''.join([part async for part in Data().text('a', 'b')]))
+    context.root.textContent = repr(seen)
+"""
+
+
+def test_generated_proxies_stream_through_the_bridge(tmp_path, monkeypatch):
+    backend = private_app(tmp_path, source=STREAM_UI, bff=STREAM_BFF)
+    browser = build(tmp_path, backend)
+    with zipfile.ZipFile(browser.wheel.path) as archive:
+        stub = archive.read('generated_orders/services.py').decode()
+        bridge = archive.read('generated_orders/_pytincture_rpc.py').decode()
+        archive.extractall(tmp_path / 'imported')
+    assert 'from generated_orders._pytincture_rpc import Stream' in stub
+    assert 'not supported' not in bridge
+    monkeypatch.syspath_prepend(str(tmp_path / 'imported'))
+
+    class Reader:
+        """The {next, close} reader context.streamBff returns, over a real response."""
+        def __init__(self, response, raw):
+            self.lines = response.aiter_text() if raw else response.aiter_lines()
+            self.response, self.raw, self.closed = response, raw, False
+
+        async def next(self):
+            async for chunk in self.lines:
+                if chunk:
+                    return json.dumps({'done': False, 'value': chunk if self.raw else json.loads(chunk)})
+            return json.dumps({'done': True})
+
+        async def close(self):
+            self.closed = True
+            await self.response.aclose()
+
+    async def exercise():
+        manager = LiveMicroappManager(tmp_path / 'runtime', PytinctureConfig())
+        await manager.start()
+        try:
+            release = await manager.install('orders', backend, browser, approval_id='review-stream')
+            host = create_microapp_host(FastAPI(), manager, authorize=lambda scope, app: True)
+            calls, readers = [], []
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=host), base_url='http://127.0.0.1') as client:
+                async def stream(module, cls, method, args, kwargs, options):
+                    calls.append((module, cls, method, args, kwargs, options))
+                    request = client.build_request('POST', release['bff_base'] + f'/classcall/{module}/{cls}/{method}',
+                                                   json={'args': args, 'kwargs': kwargs})
+                    response = await client.send(request, stream=True)
+                    assert response.status_code == 200
+                    readers.append(Reader(response, options['raw']))
+                    return readers[-1]
+                context = SimpleNamespace(root=SimpleNamespace(textContent=''), streamBff=stream)
+                entry = importlib.import_module('generated_orders')
+                await entry.mount(context)
+                assert context.root.textContent == repr([0, 1, 2, 'ab'])
+                assert calls == [('services.py', 'Data', 'feed', [], {'count': 3}, {'raw': False}),
+                                 ('services.py', 'Data', 'text', ['a', 'b'], {}, {'raw': True})]
+                assert all(reader.closed for reader in readers)
+                await entry.unmount(context)
+        finally:
+            await manager.close()
+            for name in list(sys.modules):
+                if name == 'generated_orders' or name.startswith('generated_orders.'):
+                    del sys.modules[name]
+    asyncio.run(exercise())
 
 
 def test_cli_emits_only_the_sanitized_artifact_identity(tmp_path):

@@ -17,6 +17,51 @@ function assetUrl(value, base, origins = []) {
     return url.href;
 }
 
+/* Read a BFF stream response as {next, close}. next() resolves to a JSON
+ * string, {"done": false, "value": ...} or {"done": true}, which the Python
+ * bridges parse. NDJSON is split into records; raw streams pass text through.
+ * Shared with browser-runtimes.js. It lives here because microapps.js is
+ * precached and browser-runtimes.js is not. */
+export function readBffStream(response, {raw = false} = {}, abort = () => {}) {
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "", done = false, closed = false;
+    const close = async () => {
+        if (closed) return;
+        closed = true;
+        try { await reader.cancel(); } finally { abort(); reader.releaseLock(); }
+    };
+    return {
+        close,
+        async next() {
+            try {
+                while (!closed) {
+                    if (!raw) {
+                        const newline = buffer.indexOf("\n");
+                        if (newline >= 0 || done && buffer.trim()) {
+                            const line = newline >= 0 ? buffer.slice(0, newline) : buffer;
+                            buffer = newline >= 0 ? buffer.slice(newline + 1) : "";
+                            if (line.trim()) return JSON.stringify({done: false, value: JSON.parse(line)});
+                            continue;
+                        }
+                    }
+                    if (done) { await close(); break; }
+                    const chunk = await reader.read();
+                    done = chunk.done;
+                    const text = decoder.decode(chunk.value, {stream: !done});
+                    if (raw) {
+                        if (text) return JSON.stringify({done: false, value: text});
+                    } else {
+                        buffer += text;
+                        if (buffer.length > 8 * 1024 * 1024) throw new Error("BFF stream record exceeds 8 MiB");
+                    }
+                }
+                return JSON.stringify({done: true});
+            } catch (error) { await close(); throw error; }
+        },
+    };
+}
+
 const bffObservers = new Set();
 let restoreBffObserver = null;
 export function observeBffResponses(listener) {
@@ -307,22 +352,36 @@ export class MicroappClient {
             if (this.mounted.has(id)) throw new Error('Microapp is already mounted');
             const app = this.installed.get(id);
             const cleanups = [];
+            // Convert Pyodide collections before serializing JSON.
+            const plain = value => value?.toJs ? value.toJs({dict_converter: Object.fromEntries}) : value;
+            const bffPost = async (module, className, method, args, kwargs, signal = undefined) => {
+                if (!/^[A-Za-z0-9_./-]+\.py$/.test(module) || module.split('/').some(part => part === '..')
+                    || !/^[A-Za-z_]\w*$/.test(className) || !/^[A-Za-z_]\w*$/.test(method)) throw new Error('Invalid BFF target');
+                const headers = {'Content-Type': 'application/json'};
+                const csrf = this.csrfToken();
+                if (csrf) headers['X-CSRF-Token'] = csrf;
+                const url = `${app.bff_base}/classcall/${module.split('/').map(encodeURIComponent).join('/')}/${encodeURIComponent(className)}/${encodeURIComponent(method)}`;
+                const response = await this.fetch(url, {method: 'POST', credentials: 'same-origin', redirect: 'error',
+                    headers, body: JSON.stringify({args: plain(args), kwargs: plain(kwargs)}), ...(signal ? {signal} : {})});
+                this.noticeBffResponse(response);
+                return response;
+            };
             const context = {root, id, version: app.version, release: app.release,
                 addCleanup: fn => { if (typeof fn !== 'function') throw new Error('Cleanup must be callable'); cleanups.push(typeof fn.copy === 'function' ? fn.copy() : fn); },
                 callBff: async (module, className, method, args = [], kwargs = {}) => {
-                    if (!/^[A-Za-z0-9_./-]+\.py$/.test(module) || module.split('/').some(part => part === '..')
-                        || !/^[A-Za-z_]\w*$/.test(className) || !/^[A-Za-z_]\w*$/.test(method)) throw new Error('Invalid BFF target');
-                    // Convert Pyodide collections before serializing JSON.
-                    const plain = value => value?.toJs ? value.toJs({dict_converter: Object.fromEntries}) : value;
-                    const headers = {'Content-Type': 'application/json'};
-                    const csrf = this.csrfToken();
-                    if (csrf) headers['X-CSRF-Token'] = csrf;
-                    const url = `${app.bff_base}/classcall/${module.split('/').map(encodeURIComponent).join('/')}/${encodeURIComponent(className)}/${encodeURIComponent(method)}`;
-                    const response = await this.fetch(url, {method: 'POST', credentials: 'same-origin', redirect: 'error',
-                        headers, body: JSON.stringify({args: plain(args), kwargs: plain(kwargs)})});
-                    this.noticeBffResponse(response);
+                    const response = await bffPost(module, className, method, args, kwargs);
                     if (!response.ok) throw new Error(`Microapp BFF call failed (${response.status})`);
                     return response.json();
+                },
+                // Same request as callBff; resolves to the {next, close} reader.
+                streamBff: async (module, className, method, args = [], kwargs = {}, options = {}) => {
+                    const controller = new AbortController();
+                    const response = await bffPost(module, className, method, args, kwargs, controller.signal);
+                    if (!response.ok) {
+                        controller.abort();
+                        throw new Error(`Microapp BFF call failed (${response.status})`);
+                    }
+                    return readBffStream(response, {raw: Boolean(plain(options)?.raw)}, () => controller.abort());
                 }};
             try {
                 await this.adapter.invoke(app, 'mount', context);

@@ -1,5 +1,7 @@
 /* Experimental portable browser applications. Pyodide's existing package path
  * remains in pytincture.js; these adapters use an explicit client-only bundle. */
+import { readBffStream } from "./microapps.js";
+
 export const BROWSER_RUNTIMES = Object.freeze(["pyodide", "micropython"]);
 
 function relativePath(value) {
@@ -287,43 +289,7 @@ export function createBffStreamCaller(config) {
         const controller = new AbortController();
         const response = await fetch(url, {...init, signal: controller.signal});
         if (!response.ok) { controller.abort(); throw bffError(response.status, className, method, name => response.headers?.get(name)); }
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = "", done = false, closed = false;
-        const close = async () => {
-            if (closed) return;
-            closed = true;
-            try { await reader.cancel(); } finally { controller.abort(); reader.releaseLock(); }
-        };
-        return {
-            close,
-            async next() {
-                try {
-                    while (!closed) {
-                        if (!options.raw) {
-                            const newline = buffer.indexOf("\n");
-                            if (newline >= 0 || done && buffer.trim()) {
-                                const line = newline >= 0 ? buffer.slice(0, newline) : buffer;
-                                buffer = newline >= 0 ? buffer.slice(newline + 1) : "";
-                                if (line.trim()) return JSON.stringify({done: false, value: JSON.parse(line)});
-                                continue;
-                            }
-                        }
-                        if (done) { await close(); break; }
-                        const chunk = await reader.read();
-                        done = chunk.done;
-                        const text = decoder.decode(chunk.value, {stream: !done});
-                        if (options.raw) {
-                            if (text) return JSON.stringify({done: false, value: text});
-                        } else {
-                            buffer += text;
-                            if (buffer.length > 8 * 1024 * 1024) throw new Error("BFF stream record exceeds 8 MiB");
-                        }
-                    }
-                    return JSON.stringify({done: true});
-                } catch (error) { await close(); throw error; }
-            },
-        };
+        return readBffStream(response, {raw: options.raw}, () => controller.abort());
     };
 }
 

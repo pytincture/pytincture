@@ -142,7 +142,7 @@ Status: approved 2026-12-07
 - Needs: S-3
 - Done 2026-12-07: `test_a_browser_leaving_mid_stream_stops_the_sandboxed_child` (sandboxed worker, raw ASGI disconnect after `"first"`): the child is gone within 2 s and `read` still returns 42; 3 runs in a row. Against the old proxy the same test hangs until its 10 s timeout. Full suite: 1572 passed, 1 skipped.
 
-### [ ] S-5: Generated microapp proxies can consume streams
+### [x] S-5: Generated microapp proxies can consume streams
 - Files:
   - `frontend/browser-runtimes.js` (`readBffStream`)
   - `frontend/microapps.js` (`streamBff`)
@@ -156,6 +156,7 @@ Status: approved 2026-12-07
   - pytest: a wheel with a stream method builds, and its stub uses the bridge's `Stream`.
   - The `existing release` and `contracts` tests still pass.
 - Needs: nothing (it can be built in parallel with S-1 to S-4)
+- Done 2026-12-07: `npm test` → 83 passed, including a new `streamBff` test (NDJSON split across chunks, raw text, close aborts the fetch and cancels the body exactly once, 404 aborts, bad target refused). pytest: `test_generated_proxies_stream_through_the_bridge` builds a wheel with an NDJSON and a raw stream method, checks the stub imports the bridge's `Stream`, and drives both through a live worker. The GET-only refusal still holds. Bundles and `integrity/pytincture-1.0.4.json` regenerated with `node build.mjs` and `generate-integrity-manifest.mjs`. Full suite: 1573 passed, 1 skipped.
 
 ### [ ] S-6: End-to-end in real Pyodide with a sandboxed wheel
 - Files:
@@ -206,3 +207,5 @@ Status: approved 2026-12-07
 - **D-15: The frame reader checks that the child is alive every 0.5 s while waiting.** A dead child whose socket stays open elsewhere, such as in the fork server, would otherwise keep a stream open until the idle timeout. (Claude)
 - **D-16: `aclose` signals the child before its first await.** On a disconnect the response task is already cancelled, and anyio cancels every later await in it. So `aclose` sends SIGTERM straight away and hands the reap (and SIGKILL, if needed) to `run_in_executor`, which runs even if the task never resumes. The slot is freed when the reap finishes. The S-3 disconnect test found this: the first version left the child running. (Claude)
 - **D-17: A crash surfaces exactly like a trusted generator that raises.** The response is cut off and the test client sees the same exception type. Nothing about the error leaves the child, and the finish log says `reason=failed`. The stream wrapper in `app.py` moved above the isolated branch so both modes share it; it is told about the child so it can report `failed` and the child's own limit violations. (Claude)
+- **D-18: `readBffStream` lives in `microapps.js`, not `browser-runtimes.js`.** The service worker precaches `microapps.js` but not `browser-runtimes.js`. If `microapps.js` imported the reader, an offline microapp page could no longer load. So `browser-runtimes.js` imports it from `microapps.js` instead, and the behaviour is the same in both places. (Claude)
+- **D-19: Raw microapp streams have no item boundaries,** as in trusted mode: two raw items can reach the browser as one chunk. NDJSON keeps one value per item. The bridge test checks only the joined raw text. (Claude)
