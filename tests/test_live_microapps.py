@@ -106,7 +106,7 @@ async def mount(context):
 """
 
 
-def stream_artifacts(tmp_path):
+def stream_artifacts(tmp_path, sandbox=None):
     """A sandboxed stream app whose browser wheel comes from the real builder."""
     from pytincture.microapps.browser_wheel import build_browser_wheel
     root = tmp_path / "stream-source"
@@ -114,7 +114,7 @@ def stream_artifacts(tmp_path):
     (root / "feed.py").write_text("from client import mount\n")
     (root / "client.py").write_text(STREAM_UI)
     (root / "streams.py").write_text(STREAM_BFF)
-    build_app_manifest(root, "feed")
+    build_app_manifest(root, "feed", sandbox=sandbox)
     backend = wheel(tmp_path, "feed_backend", "0.1.0",
                     {"feed_backend/apps/" + p.name: p.read_text() for p in root.iterdir()})
     browser = build_browser_wheel(backend, tmp_path / "stream-public", namespace="feed_live_ui",
@@ -387,7 +387,10 @@ def test_a_browser_leaving_mid_stream_stops_the_sandboxed_child(tmp_path):
         "        yield 'first'\n"
         "        time.sleep(30)\n"
         "        yield 'never'\n")
-    build_app_manifest(root, "orders")
+    # Call scratch folders are private, so the pid goes to a granted folder.
+    scratch = tmp_path / "granted"
+    scratch.mkdir()
+    build_app_manifest(root, "orders", sandbox={"write_paths": [str(scratch)]})
     backend = wheel(tmp_path, "demo_backend", "0.1.0",
                     {"demo_backend/apps/" + p.name: p.read_text() for p in root.iterdir()})
     ui = wheel(tmp_path, "demo_browser", "0.1.0", {"demo_live_ui/__init__.py": "async def mount(context): pass\n"})
@@ -397,9 +400,6 @@ def test_a_browser_leaving_mid_stream_stops_the_sandboxed_child(tmp_path):
         host = create_microapp_host(create_app(), manager, authorize=lambda scope, app: True)
         await manager.start()
         try:
-            # Call scratch folders are private, so the pid goes to a granted folder.
-            scratch = tmp_path / "granted"
-            scratch.mkdir()
             release = await manager.install("orders", backend, BrowserArtifact(ui, "demo_live_ui:mount"),
                                             approval_id="review-1",
                                             sandbox_policy={"write_paths": [str(scratch)]})
@@ -549,3 +549,130 @@ def test_install_allows_bundled_packages_and_ignores_pth_files(tmp_path):
             await manager.close()
     asyncio.run(exercise())
     assert not marker.exists()
+
+
+# --- Declared sandbox access (docs/plan-sandbox-declarations.md) ---------------
+
+DECLARED = {"read_paths": ["/srv/reports"], "write_paths": ["/srv/out"],
+            "environment": ["API_URL"], "tcp_connect_ports": [8000], "preload": []}
+
+
+def declaring_artifacts(tmp_path, sandbox=DECLARED):
+    root = tmp_path / "declaring"
+    root.mkdir()
+    (root / "orders.py").write_text("from services import Data\n")
+    (root / "services.py").write_text(
+        "from pytincture.dataclass import backend_for_frontend\n"
+        "@backend_for_frontend\nclass Data:\n"
+        "    def __init__(self, _user): pass\n"
+        "    def read(self): return 42\n")
+    build_app_manifest(root, "orders", sandbox=sandbox)
+    backend = wheel(tmp_path, "demo_backend", "0.1.0",
+                    {"demo_backend/apps/" + p.name: p.read_text() for p in root.iterdir()})
+    ui = wheel(tmp_path, "demo_browser", "0.1.0", {"demo_live_ui/__init__.py": "async def mount(context): pass\n"})
+    return backend, BrowserArtifact(ui, "demo_live_ui:mount")
+
+
+@pytest.mark.skipif(not _landlock_abi(), reason="sandboxed microapps need Linux with Landlock")
+@pytest.mark.parametrize("grant", [
+    {},
+    DECLARED,
+    {"read_paths": ["/srv/reports/2026"], "write_paths": ["/srv/out/daily"]},
+    {"read_paths": ["/srv/out"]},  # A declared write path may be granted for reading.
+])
+def test_a_grant_within_the_declaration_installs(tmp_path, grant):
+    backend, browser = declaring_artifacts(tmp_path)
+
+    async def exercise():
+        manager = LiveMicroappManager(tmp_path / "store", PytinctureConfig(), sandbox=True)
+        await manager.start()
+        try:
+            await manager.install("orders", backend, browser, approval_id="review",
+                                  sandbox_policy=grant)
+            assert [app["id"] for app in manager.catalog()["apps"]] == ["orders"]
+        finally:
+            await manager.close()
+    asyncio.run(exercise())
+
+
+@pytest.mark.skipif(not _landlock_abi(), reason="sandboxed microapps need Linux with Landlock")
+@pytest.mark.parametrize("grant, line", [
+    ({"read_paths": ["/srv/other"]}, "read_paths: /srv/other"),
+    ({"read_paths": ["/srv/reports-old"]}, "read_paths: /srv/reports-old"),
+    ({"write_paths": ["/srv/reports"]}, "write_paths: /srv/reports"),
+    ({"environment": ["SECRET_KEY"]}, "environment: SECRET_KEY"),
+    ({"tcp_connect_ports": [5432]}, "tcp_connect_ports: 5432"),
+    ({"preload": ["sqlite3"]}, "preload: sqlite3"),
+])
+def test_an_undeclared_grant_is_refused(tmp_path, grant, line):
+    backend, browser = declaring_artifacts(tmp_path)
+
+    async def exercise():
+        manager = LiveMicroappManager(tmp_path / "store", PytinctureConfig(), sandbox=True)
+        await manager.start()
+        try:
+            with pytest.raises(ValueError) as refused:
+                await manager.install("orders", backend, browser, approval_id="review",
+                                      sandbox_policy=grant)
+            assert str(refused.value) == (
+                "Microapp orders release 0.1.0 is granted access it doesn't declare:\n" + line)
+            assert manager.catalog()["apps"] == []
+            assert not list((tmp_path / "store").glob("orders/*/worker.log"))
+        finally:
+            await manager.close()
+    asyncio.run(exercise())
+
+
+@pytest.mark.skipif(not _landlock_abi(), reason="sandboxed microapps need Linux with Landlock")
+def test_a_stored_grant_beyond_the_declaration_fails_start(tmp_path):
+    import json
+
+    backend, browser = declaring_artifacts(tmp_path)
+
+    async def exercise():
+        first = LiveMicroappManager(tmp_path / "store", PytinctureConfig(), sandbox=True)
+        await first.start()
+        try:
+            await first.install("orders", backend, browser, approval_id="review",
+                                sandbox_policy={"environment": ["API_URL"]})
+        finally:
+            await first.close()
+        catalog = tmp_path / "store" / "catalog.json"
+        state = json.loads(catalog.read_text())
+        for release in state["releases"].values():
+            release["sandbox_policy"]["environment"] = ["API_URL", "SECRET_KEY"]
+        catalog.write_text(json.dumps(state))
+        again = LiveMicroappManager(tmp_path / "store", PytinctureConfig(), sandbox=True)
+        with pytest.raises(ValueError, match=(
+                r"^Microapp orders release 0\.1\.0 is granted access it doesn't declare:\n"
+                r"environment: SECRET_KEY$")):
+            await again.start()
+    asyncio.run(exercise())
+
+
+def test_read_sandbox_request_shows_the_declaration(tmp_path):
+    from pytincture.microapps import read_sandbox_request
+
+    backend, _ = declaring_artifacts(tmp_path)
+    assert read_sandbox_request(backend) == DECLARED
+    (tmp_path / "plain").mkdir()
+    plain, _ = artifacts(tmp_path / "plain")
+    assert read_sandbox_request(plain) == {
+        "read_paths": [], "write_paths": [], "environment": [], "tcp_connect_ports": [], "preload": []}
+    with pytest.raises(ValueError, match="does not match approved SHA-256"):
+        read_sandbox_request(WheelArtifact(backend.path, "0" * 64))
+
+
+def test_read_sandbox_request_refuses_odd_wheels(tmp_path):
+    from pytincture.microapps import read_sandbox_request
+
+    twice = wheel(tmp_path, "twice", "0.1.0", {"a/pytincture-app.json": "{}", "b/pytincture-app.json": "{}"})
+    with pytest.raises(ValueError, match="exactly one pytincture-app.json"):
+        read_sandbox_request(twice)
+    huge = wheel(tmp_path, "huge", "0.1.0", {"a/pytincture-app.json": " " * (4 * 1024 * 1024 + 1)})
+    with pytest.raises(ValueError, match="exceeds 4 MiB"):
+        read_sandbox_request(huge)
+    junk = tmp_path / "junk-0.1.0-py3-none-any.whl"
+    junk.write_bytes(b"not a zip")
+    with pytest.raises(ValueError, match="not a wheel"):
+        read_sandbox_request(WheelArtifact(junk, hashlib.sha256(b"not a zip").hexdigest()))

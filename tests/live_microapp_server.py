@@ -21,13 +21,14 @@ manager = LiveMicroappManager(root / "store", PytinctureConfig(modules_path=str(
 # the browser test fails instead of skipping; the ABI is logged either way.
 LANDLOCK_ABI = landlock_abi()
 print(f"live microapp fixture: Landlock ABI {LANDLOCK_ABI}", flush=True)
-stream_backend, stream_browser = stream_artifacts(root)
-sandboxed = LiveMicroappManager(root / "sandboxed", PytinctureConfig(modules_path=str(root)),
-                                prefix="/_sandboxed", sandbox=True)
 # Call scratch folders are private, so the gate files live in a folder the
-# platform grants the stream release.
+# stream release declares and the platform grants.
 stream_scratch = root / "stream-gates"
 stream_scratch.mkdir()
+stream_backend, stream_browser = stream_artifacts(
+    root, sandbox={"write_paths": [str(stream_scratch)]})
+sandboxed = LiveMicroappManager(root / "sandboxed", PytinctureConfig(modules_path=str(root)),
+                                prefix="/_sandboxed", sandbox=True)
 base = FastAPI()
 base.mount("/frontend", StaticFiles(directory=Path(__file__).resolve().parents[1] / "pytincture/frontend"))
 

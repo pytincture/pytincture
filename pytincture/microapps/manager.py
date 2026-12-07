@@ -54,6 +54,66 @@ def _checked_copy(artifact, destination):
         raise ValueError("Artifact does not match approved SHA-256")
 
 
+def read_sandbox_request(backend: WheelArtifact) -> dict:
+    """The sandbox access a backend wheel declares, for review before install.
+
+    Checks the approved SHA-256 as install does, then reads only the wheel's
+    ``pytincture-app.json``: nothing is unpacked or imported. Every list is
+    empty when the app declares nothing.
+    """
+    from pytincture.backend.sandbox import SandboxPolicy
+    from pytincture.packaged_apps import MANIFEST
+
+    with tempfile.TemporaryDirectory(prefix="sandbox-request-") as folder:
+        wheel = Path(folder) / "backend.whl"
+        _checked_copy(backend, wheel)
+        try:
+            with zipfile.ZipFile(wheel) as archive:
+                entries = [info for info in archive.infolist()
+                           if info.filename.rsplit("/", 1)[-1] == MANIFEST]
+                if len(entries) != 1:
+                    raise ValueError("Backend wheel must contain exactly one pytincture-app.json")
+                if entries[0].file_size > 4 * 1024 * 1024:
+                    raise ValueError("App manifest exceeds 4 MiB")
+                document = json.loads(archive.read(entries[0]))
+        except zipfile.BadZipFile:
+            raise ValueError("Backend artifact is not a wheel") from None
+    if not isinstance(document, dict):
+        raise ValueError("Invalid packaged app manifest schema")
+    return SandboxPolicy.from_value(document.get("sandbox")).to_dict()
+
+
+def _inside(path, declared):
+    return any(path == root or path.startswith(root + "/") for root in declared)
+
+
+def _undeclared_grants(granted, declared) -> list[str]:
+    """Each grant line the declaration doesn't cover (both are SandboxPolicy)."""
+    readable = (*declared.read_paths, *declared.write_paths)
+    found = [f"read_paths: {path}" for path in granted.read_paths if not _inside(path, readable)]
+    found += [f"write_paths: {path}" for path in granted.write_paths
+              if not _inside(path, declared.write_paths)]
+    for name in ("environment", "tcp_connect_ports", "preload"):
+        allowed = set(getattr(declared, name))
+        found += [f"{name}: {value}" for value in getattr(granted, name) if value not in allowed]
+    return found
+
+
+def _release_undeclared_grants(site, distribution, grant) -> list[str]:
+    from pytincture.backend.sandbox import SandboxPolicy
+    from pytincture.packaged_apps import _load_distribution
+
+    granted = SandboxPolicy.from_value(grant)
+    if granted == SandboxPolicy():
+        return []
+    found = [dist for dist in metadata.distributions(path=[str(site)])
+             if canonicalize_name(dist.metadata["Name"]) == canonicalize_name(distribution)]
+    if len(found) != 1:
+        raise ValueError("Microapp release distribution is missing from its site")
+    declared = _load_distribution(found[0], expected_version=found[0].version).sandbox
+    return _undeclared_grants(granted, declared or SandboxPolicy())
+
+
 def _unpack_wheel(wheel, destination):
     _, _, _, tags = parse_wheel_filename(wheel.name)
     if not all(t.abi == "none" and t.platform == "any" for t in tags):
@@ -315,6 +375,14 @@ class LiveMicroappManager:
     async def _start_worker(self, key, release):
         import httpx
         directory = self.store / key
+        if self.sandbox:
+            undeclared = await asyncio.to_thread(
+                _release_undeclared_grants, directory / "site", release["distribution"],
+                release.get("sandbox_policy"))
+            if undeclared:
+                raise ValueError(
+                    f"Microapp {release['id']} release {release['version']} is granted access "
+                    "it doesn't declare:\n" + "\n".join(undeclared))
         token = secrets.token_hex(32)
         listener = socket.socket()
         listener.bind(("127.0.0.1", 0))
