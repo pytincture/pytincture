@@ -318,7 +318,9 @@ def _isolated_worker(
             else member
         )
         if invocation.stream_limits is not None:
-            _send_stream(connection, value, raw=invocation.raw, **invocation.stream_limits)
+            limits = invocation.stream_limits
+            _send_stream(connection, value, raw=invocation.raw, max_bytes=limits["max_bytes"],
+                         max_items=limits["max_items"], max_depth=limits["max_depth"])
             return
         value = asyncio.run(_resolve_result(value))
         payload = encode_bff_result(
@@ -474,6 +476,9 @@ class IsolatedBFFStream:
         self._reader = _FrameReader(receiving, process)
         self._closed = False
         self._ended = False
+        # True once the child crashed or sent something invalid; a normal end,
+        # a limit or a close leaves it False.
+        self.failed = False
         limits = invocation.stream_limits or {}
         self._max_bytes = int(limits.get("max_bytes", 0))
         self.limit_violation: LimitViolation | None = None
@@ -489,6 +494,13 @@ class IsolatedBFFStream:
     async def __anext__(self) -> bytes:
         if self._closed or self._ended:
             raise StopAsyncIteration
+        try:
+            return await self._next_record()
+        except IsolatedExecutionFailed:
+            self.failed = True
+            raise
+
+    async def _next_record(self) -> bytes:
         record = bytearray()
         while True:
             status, payload = await self._reader.frame()
@@ -545,11 +557,27 @@ class IsolatedBFFStream:
         if self._closed:
             return
         self._closed = True
+        subject = self._invocation.subject
         try:
             _close_isolated_connection(self._receiving)
-            await asyncio.to_thread(_terminate_and_reap_process, self._process)
-        finally:
-            self._executor._release(self._invocation.subject)
+            # Signal now, without awaiting: on a disconnect the caller's task
+            # is already cancelled, and anyio cancels every later await too.
+            try:
+                if self._process.is_alive():
+                    self._process.terminate()
+            except (AssertionError, AttributeError, OSError, ValueError):
+                pass
+            # Reaping (and SIGKILL if SIGTERM is ignored) finishes in a thread
+            # that cancellation cannot stop; the slot is freed when it does.
+            # run_in_executor submits at once, so the reap happens even if
+            # the loop is shutting down and never runs another task.
+            reaping = asyncio.get_running_loop().run_in_executor(
+                None, _terminate_and_reap_process, self._process)
+        except BaseException:
+            self._executor._release(subject)
+            raise
+        reaping.add_done_callback(lambda _task: self._executor._release(subject))
+        await asyncio.shield(reaping)
 
 
 class ProcessIsolatedBFFExecutor:

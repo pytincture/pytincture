@@ -38,6 +38,9 @@ from multiprocessing.connection import Connection
 from pathlib import Path
 
 
+_STREAM_DEADLINE_GRACE_SECONDS = 5.0
+
+
 class SandboxUnavailable(RuntimeError):
     """The kernel or libraries cannot provide the requested confinement."""
 
@@ -585,7 +588,13 @@ class SandboxForkServer:
             return ours
 
     def launch(self, invocation, options):
-        request = json.dumps({"deadline": invocation.wall_time_seconds}).encode()
+        deadline = invocation.wall_time_seconds
+        stream_limits = getattr(invocation, "stream_limits", None)
+        if stream_limits is not None:
+            # The host enforces the stream's limits; this only bounds a child
+            # whose host died. Setup time, the stream's maximum, then grace.
+            deadline += float(stream_limits.get("max_seconds", 0)) + _STREAM_DEADLINE_GRACE_SECONDS
+        request = json.dumps({"deadline": deadline}).encode()
         for attempt in (1, 2):
             control = self._ensure()
             ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)

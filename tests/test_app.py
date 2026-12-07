@@ -3980,7 +3980,232 @@ def test_class_call_uses_optional_process_isolation_when_configured(
 
     assert response.status_code == 200
     assert response.json() == {"isolated": True}
-    assert stream_response.status_code == 501
+    # Streams run in the isolated child too (docs/plan-sandbox-streaming.md).
+    assert stream_response.status_code == 200
+    assert stream_response.text == '"unsupported"\n'
+
+
+_STREAM_MODULE = textwrap.dedent("""
+    import asyncio, os, time
+    from pytincture.dataclass import backend_for_frontend, bff_limits, bff_stream
+
+    @backend_for_frontend
+    class Feed:
+        def __init__(self, _user): pass
+
+        @bff_stream()
+        def lines(self):
+            yield {"n": 1, "text": "caf\\u00e9"}
+            yield [2, None, True]
+
+        @bff_stream()
+        async def async_lines(self):
+            yield {"n": 1}
+            await asyncio.sleep(0)
+            yield "two"
+
+        @bff_stream(raw=True, media_type="text/plain")
+        def raw(self):
+            yield "a"
+            yield b"b\\n"
+
+        @bff_limits(stream_max_items=2)
+        @bff_stream()
+        def capped(self):
+            for n in range(10):
+                yield n
+
+        @bff_limits(stream_idle_timeout_seconds=0.5)
+        @bff_stream()
+        def stalls(self, folder: str):
+            open(os.path.join(folder, "pid"), "w").write(str(os.getpid()))
+            yield "first"
+            time.sleep(30)
+            yield "never"
+
+        @bff_limits(stream_max_seconds=1)
+        @bff_stream()
+        def drips(self):
+            while True:
+                yield "drip"
+                time.sleep(0.2)
+
+        @bff_stream()
+        def crashes(self):
+            yield 1
+            raise RuntimeError("private detail")
+
+        def ping(self):
+            return {"ok": True}
+""")
+
+
+def _landlock_abi():
+    from pytincture.backend.sandbox import landlock_abi
+    try:
+        return landlock_abi()
+    except Exception:  # noqa: BLE001 - any failure means no sandbox here
+        return 0
+
+
+# The same stream tests run with and without the sandbox; sandboxed needs Linux
+# with Landlock (it is skipped, with that reason, where the kernel lacks it).
+_CHILD_MODES = [
+    "isolated-process",
+    pytest.param("sandboxed-process", marks=pytest.mark.skipif(
+        not _landlock_abi(), reason="sandboxed-process needs Linux with Landlock")),
+]
+
+
+def _stream_app(monkeypatch, tmp_path, mode):
+    import pytincture.backend.app as backend_app
+    from pytincture.backend.execution import ProcessIsolatedBFFExecutor, SandboxedBFFExecutor
+
+    modules = tmp_path / "modules"
+    modules.mkdir(exist_ok=True)
+    (modules / "feed.py").write_text(_STREAM_MODULE)
+    monkeypatch.setenv("MODULES_PATH", str(modules))
+    monkeypatch.setattr(backend_app, "BFF_EXECUTION_MODE", mode)
+    monkeypatch.setattr(backend_app, "require_auth", lambda request: "noauth")
+    options = dict(
+        max_concurrency=2, max_per_user=2, cpu_seconds=10,
+        memory_bytes=64 * 1024 * 1024 * 1024,
+        result_max_bytes=1 << 20, result_max_depth=8, result_max_items=100,
+    )
+    if mode == "sandboxed-process":
+        scratch = tmp_path / "scratch"
+        scratch.mkdir(exist_ok=True)
+        executor = SandboxedBFFExecutor(scratch_path=str(scratch), **options)
+    else:
+        executor = ProcessIsolatedBFFExecutor(**options)
+    monkeypatch.setattr(backend_app, "BFF_ISOLATED_EXECUTOR", executor)
+    backend_app.reload_bff_registry(str(modules))
+    return executor
+
+
+def _writable(tmp_path, mode):
+    """A folder the child may write its pid to: sandboxed children only get scratch."""
+    folder = tmp_path / ("scratch" if mode == "sandboxed-process" else "pids")
+    folder.mkdir(exist_ok=True)
+    return folder
+
+
+def _post_stream(client, method, **kwargs):
+    return client.post(f"/feed/classcall/feed.py/Feed/{method}", json={"args": [], "kwargs": kwargs})
+
+
+def _process_gone(pid, seconds=2.0):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+@pytest.mark.parametrize("mode", _CHILD_MODES)
+@pytest.mark.parametrize("method", ["lines", "async_lines", "raw", "capped"])
+def test_isolated_streams_match_trusted_streams_byte_for_byte(monkeypatch, fresh_client, tmp_path, method, mode):
+    _stream_app(monkeypatch, tmp_path, "trusted-thread")
+    trusted = _post_stream(fresh_client, method)
+    executor = _stream_app(monkeypatch, tmp_path, mode)
+    isolated = _post_stream(fresh_client, method)
+
+    assert trusted.status_code == isolated.status_code == 200
+    assert isolated.content == trusted.content
+    assert isolated.headers["content-type"] == trusted.headers["content-type"]
+    assert executor.active_users == {}
+
+
+@pytest.mark.parametrize("mode", _CHILD_MODES)
+def test_isolated_streams_stop_at_the_idle_timeout_and_the_child_exits(monkeypatch, fresh_client, tmp_path, mode):
+    executor = _stream_app(monkeypatch, tmp_path, mode)
+    folder = _writable(tmp_path, mode)
+    started = time.monotonic()
+    response = _post_stream(fresh_client, "stalls", folder=str(folder))
+
+    assert response.text == '"first"\n'
+    assert time.monotonic() - started < 5
+    assert _process_gone(int((folder / "pid").read_text()))
+    assert executor.active_users == {}
+
+
+@pytest.mark.parametrize("mode", _CHILD_MODES)
+def test_isolated_streams_stop_at_their_maximum_duration(monkeypatch, fresh_client, tmp_path, mode):
+    executor = _stream_app(monkeypatch, tmp_path, mode)
+    started = time.monotonic()
+    response = _post_stream(fresh_client, "drips")
+
+    assert 1 <= time.monotonic() - started < 5
+    assert 2 <= response.text.count('"drip"') <= 8
+    assert executor.active_users == {}
+
+
+@pytest.mark.parametrize("mode", _CHILD_MODES)
+def test_an_isolated_stream_crash_aborts_the_response_like_a_trusted_one(monkeypatch, fresh_client, tmp_path, caplog, mode):
+    # A trusted generator that raises mid-stream aborts the response; through
+    # the test client that surfaces as an exception. Isolated must match.
+    _stream_app(monkeypatch, tmp_path, "trusted-thread")
+    with pytest.raises(Exception) as trusted:
+        _post_stream(fresh_client, "crashes")
+    executor = _stream_app(monkeypatch, tmp_path, mode)
+    caplog.clear()
+    with caplog.at_level("INFO"):
+        with pytest.raises(Exception) as isolated:
+            _post_stream(fresh_client, "crashes")
+
+    assert type(isolated.value) is type(trusted.value)
+    assert "private detail" not in caplog.text
+    finishes = [record.getMessage() for record in caplog.records if "bff.stream.finish" in record.getMessage()]
+    assert finishes and '"reason":"failed"' in finishes[-1]
+    assert executor.active_users == {}
+    assert _post_stream(fresh_client, "ping").json() == {"ok": True}
+
+
+@pytest.mark.parametrize("mode", _CHILD_MODES)
+def test_closing_an_isolated_stream_early_stops_the_child(monkeypatch, tmp_path, mode):
+    import pytincture.backend.app as backend_app
+    from pytincture.backend.app import app as asgi_app
+
+    executor = _stream_app(monkeypatch, tmp_path, mode)
+    folder = _writable(tmp_path, mode)
+    monkeypatch.setattr(backend_app, "BFF_STREAM_IDLE_TIMEOUT_SECONDS", 30.0)
+    body = json.dumps({"args": [], "kwargs": {"folder": str(folder)}}).encode()
+    scope = {
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+        "scheme": "https", "path": "/feed/classcall/feed.py/Feed/stalls", "raw_path": b"",
+        "query_string": b"", "root_path": "", "server": ("127.0.0.1", 443),
+        "client": ("127.0.0.1", 50000),
+        "headers": [(b"host", b"127.0.0.1"), (b"content-type", b"application/json"),
+                    (b"content-length", str(len(body)).encode())],
+    }
+
+    async def exercise():
+        first_chunk = asyncio.Event()
+        sent = {"body": False}
+        chunks = []
+
+        async def receive():
+            if not sent["body"]:
+                sent["body"] = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            await first_chunk.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            if message["type"] == "http.response.body" and message.get("body"):
+                chunks.append(message["body"])
+                first_chunk.set()
+
+        await asyncio.wait_for(asgi_app(scope, receive, send), timeout=10)
+        return chunks
+
+    chunks = asyncio.run(exercise())
+    assert chunks == [b'"first"\n']
+    assert _process_gone(int((folder / "pid").read_text()))
+    assert executor.active_users == {}
 
 
 def test_isolated_process_fairness_uses_stable_hmac_identity():

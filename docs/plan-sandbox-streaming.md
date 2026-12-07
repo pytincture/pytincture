@@ -115,7 +115,7 @@ Status: approved 2026-12-07
 - Needs: S-1
 - Done 2026-12-07: `pytest tests/test_isolated_streaming.py` → 24 passed, 4 runs in a row. Covered: records and split items reassembled; a child limit ends normally with the violation reported; a crash (`F`, or `os._exit`) raises; `aclose()` stops a child blocked in `send` or `sleep` within 2 s, twice in a row, freeing the slot and leaving the semaphore at full capacity; a slow setup times out with the call timeout; six kinds of bad frames and a missing `E` count as a crash.
 
-### [ ] S-3: The BFF route streams in isolated and sandboxed modes
+### [x] S-3: The BFF route streams in isolated and sandboxed modes
 - Files:
   - `backend/app.py`: replace the 501 at line 4577 with `open_stream` plus `_as_streaming_response`, using raw passthrough and the operation's media type, with `bff_stream_owns_slot` as today
   - `backend/sandbox.py`: the stream deadline (D-8) in `launch`
@@ -130,6 +130,7 @@ Status: approved 2026-12-07
 
   The same tests run in `sandboxed-process` mode when `landlock_abi() > 0`, and are skipped with that reason otherwise. Then the full suite: `uv run python -m pytest -q` passes.
 - Needs: S-2
+- Done 2026-12-07: 17 HTTP tests in `tests/test_app.py` (parity for NDJSON sync and async, raw, and `stream_max_items=2`; idle and maximum timeouts; a crash; an early disconnect leaves no child; an ordinary call still works), each in `isolated-process` and `sandboxed-process` (this machine has Landlock ABI 11, so none skipped), 3 runs in a row. The old test that expected the 501 now expects the stream. Full suite: 1571 passed, 1 skipped.
 
 ### [ ] S-4: The host proxy closes upstream when the browser goes away
 - Files:
@@ -202,3 +203,5 @@ Status: approved 2026-12-07
 - **D-13: Items larger than one frame are split.** A frame carries at most 1 MiB. A larger record goes as `J` frames (more of this item follows) and a final `I`. The host counts an item at `I` and counts bytes on every frame. An empty raw item is one empty `I` frame. Without this, a raw item over the cap would behave differently from trusted mode, and the browser's 8 MiB NDJSON cap still applies on its own side. If this is wrong, it's one more status to handle; the frame protocol doesn't otherwise change. (Claude)
 - **D-14: Termination reuses the existing helper.** `_terminate_and_reap_process` sends SIGTERM and then SIGKILL after 0.5 s, not the 1 s written in D-7, so ordinary and stream calls share one cleanup path. (Claude)
 - **D-15: The frame reader checks that the child is alive every 0.5 s while waiting.** A dead child whose socket stays open elsewhere, such as in the fork server, would otherwise keep a stream open until the idle timeout. (Claude)
+- **D-16: `aclose` signals the child before its first await.** On a disconnect the response task is already cancelled, and anyio cancels every later await in it. So `aclose` sends SIGTERM straight away and hands the reap (and SIGKILL, if needed) to `run_in_executor`, which runs even if the task never resumes. The slot is freed when the reap finishes. The S-3 disconnect test found this: the first version left the child running. (Claude)
+- **D-17: A crash surfaces exactly like a trusted generator that raises.** The response is cut off and the test client sees the same exception type. Nothing about the error leaves the child, and the finish log says `reason=failed`. The stream wrapper in `app.py` moved above the isolated branch so both modes share it; it is told about the child so it can report `failed` and the child's own limit violations. (Claude)

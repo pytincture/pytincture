@@ -4574,12 +4574,66 @@ async def class_call(
         if policy_result is not None and policy_result is not True:
             raise RuntimeError("BFF policy hooks must return True, False, or None")
 
-    if BFF_EXECUTION_MODE in {"isolated-process", "sandboxed-process"}:
-        if operation.get("stream", {}).get("enabled"):
-            raise HTTPException(
-                status_code=501,
-                detail="Streaming BFF operations require trusted execution mode",
+    def _as_streaming_response(result_obj, *, raw, media_type, child_stream=None):
+        def log_stream_limit(violation):
+            structured_log(
+                logger, logging.WARNING, "bff.stream.limit_exceeded",
+                correlation_id=getattr(request.state, "correlation_id", ""),
+                setting=violation.setting, limit=violation.limit,
+                observed=violation.observed, stage=violation.stage,
             )
+
+        def log_stream_finish(reason, output_bytes):
+            if child_stream is not None:
+                # The child checks its own limits first and reports a crash
+                # by failing; neither reaches the shared stream loop.
+                if child_stream.failed:
+                    reason = "failed"
+                elif reason == "complete" and child_stream.limit_violation is not None:
+                    violation = child_stream.limit_violation
+                    reason = ("item-limit" if violation.setting.endswith("_MAX_ITEMS")
+                              else "depth-limit" if violation.setting.endswith("_MAX_DEPTH")
+                              else "byte-limit")
+                    log_stream_limit(violation)
+            timed_setting = {
+                "timeout": ("BFF_STREAM_MAX_SECONDS", limits.stream_max_seconds),
+                "idle-timeout": ("BFF_STREAM_IDLE_TIMEOUT_SECONDS", limits.stream_idle_timeout_seconds),
+                "write-timeout": ("BFF_STREAM_WRITE_TIMEOUT_SECONDS", limits.stream_write_timeout_seconds),
+            }.get(reason)
+            if timed_setting:
+                log_stream_limit(LimitViolation(timed_setting[0], timed_setting[1], None, "streaming"))
+            structured_log(
+                logger,
+                logging.INFO,
+                "bff.stream.finish",
+                correlation_id=getattr(request.state, "correlation_id", ""),
+                module=request_identifier_with_ext,
+                class_name=class_name,
+                function_name=function_name,
+                reason=reason,
+                output_bytes=output_bytes,
+            )
+            _release_bff_slot(request)
+
+        response = as_streaming_response(
+            result_obj,
+            raw=raw,
+            media_type=media_type,
+            max_seconds=limits.stream_max_seconds,
+            max_bytes=limits.stream_max_bytes,
+            max_items=limits.stream_max_items,
+            idle_timeout_seconds=limits.stream_idle_timeout_seconds,
+            write_timeout_seconds=limits.stream_write_timeout_seconds,
+            max_depth=limits.result_max_depth,
+            on_limit=log_stream_limit,
+            on_finish=log_stream_finish,
+        )
+        request.state.bff_stream_owns_slot = True
+        return response
+
+    if BFF_EXECUTION_MODE in {"isolated-process", "sandboxed-process"}:
+        stream_spec = operation.get("stream", {})
+        streaming_operation = bool(stream_spec.get("enabled"))
         invocation = IsolatedBFFInvocation(
             module_path=module_file_path,
             modules_root=modules_root,
@@ -4596,8 +4650,24 @@ async def class_call(
             result_max_bytes=limits.result_max_bytes,
             result_max_depth=limits.result_max_depth,
             result_max_items=limits.result_max_items,
+            stream_limits={
+                "max_bytes": limits.stream_max_bytes,
+                "max_items": limits.stream_max_items,
+                "max_depth": limits.result_max_depth,
+                "max_seconds": limits.stream_max_seconds,
+            } if streaming_operation else None,
+            raw=bool(stream_spec.get("raw", False)),
         )
         try:
+            if streaming_operation:
+                child_stream = await BFF_ISOLATED_EXECUTOR.open_stream(invocation)
+                # The child serialized each record; forward its bytes as they are.
+                return _as_streaming_response(
+                    child_stream,
+                    raw=True,
+                    media_type=stream_spec.get("media_type") or "text/event-stream",
+                    child_stream=child_stream,
+                )
             payload = await _run_bff_thread_stage(
                 request,
                 BFF_ISOLATED_EXECUTOR.execute,
@@ -4653,56 +4723,11 @@ async def class_call(
     is_coroutine_function = inspect.iscoroutinefunction(function_obj)
 
     if callable(func):
-        def _as_streaming_response(result_obj):
-            def log_stream_limit(violation):
-                structured_log(
-                    logger, logging.WARNING, "bff.stream.limit_exceeded",
-                    correlation_id=getattr(request.state, "correlation_id", ""),
-                    setting=violation.setting, limit=violation.limit,
-                    observed=violation.observed, stage=violation.stage,
-                )
-
-            def log_stream_finish(reason, output_bytes):
-                timed_setting = {
-                    "timeout": ("BFF_STREAM_MAX_SECONDS", limits.stream_max_seconds),
-                    "idle-timeout": ("BFF_STREAM_IDLE_TIMEOUT_SECONDS", limits.stream_idle_timeout_seconds),
-                    "write-timeout": ("BFF_STREAM_WRITE_TIMEOUT_SECONDS", limits.stream_write_timeout_seconds),
-                }.get(reason)
-                if timed_setting:
-                    log_stream_limit(LimitViolation(timed_setting[0], timed_setting[1], None, "streaming"))
-                structured_log(
-                    logger,
-                    logging.INFO,
-                    "bff.stream.finish",
-                    correlation_id=getattr(request.state, "correlation_id", ""),
-                    module=request_identifier_with_ext,
-                    class_name=class_name,
-                    function_name=function_name,
-                    reason=reason,
-                    output_bytes=output_bytes,
-                )
-                _release_bff_slot(request)
-
-            response = as_streaming_response(
-                result_obj,
-                raw=streaming_raw,
-                media_type=streaming_media_type,
-                max_seconds=limits.stream_max_seconds,
-                max_bytes=limits.stream_max_bytes,
-                max_items=limits.stream_max_items,
-                idle_timeout_seconds=limits.stream_idle_timeout_seconds,
-                write_timeout_seconds=limits.stream_write_timeout_seconds,
-                max_depth=limits.result_max_depth,
-                on_limit=log_stream_limit,
-                on_finish=log_stream_finish,
-            )
-            request.state.bff_stream_owns_slot = True
-            return response
 
         # Execute the target callable
         if is_async_gen_function:
             if is_streaming:
-                return _as_streaming_response(func(*args, **kwargs))
+                return _as_streaming_response(func(*args, **kwargs), raw=streaming_raw, media_type=streaming_media_type)
 
             async def collect_items():
                 result = func(*args, **kwargs)
@@ -4793,7 +4818,7 @@ async def class_call(
             result = await _run_bff_thread_stage(request, func, *args, **kwargs)
 
         if is_streaming or isinstance(result, StreamingResponse):
-            return _as_streaming_response(result)
+            return _as_streaming_response(result, raw=streaming_raw, media_type=streaming_media_type)
 
         return await _bounded_bff_result(
             request,
