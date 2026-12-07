@@ -104,6 +104,22 @@ def _remove_tree(path, *, ignore_errors=False):
             raise
 
 
+def _verify_top_level(site):
+    # A release module named like a standard-library module or the framework
+    # would replace it in any process that puts the release on its import path.
+    for entry in sorted(site.iterdir()):
+        if entry.is_dir():
+            if entry.name.endswith(".dist-info") or entry.name == "__pycache__":
+                continue
+            name = entry.name
+        elif entry.suffix in {".py", ".pyc"}:
+            name = entry.stem
+        else:
+            continue
+        if name in sys.stdlib_module_names or name == "pytincture":
+            raise ValueError(f"Microapp wheels cannot provide top-level module {name}")
+
+
 def _verify_dependencies(site):
     # The process has the host framework's installed dependencies plus this
     # release's explicit wheels. There is no network dependency resolution.
@@ -135,6 +151,7 @@ def _stage_release(stage, app_id, backend, browser, dependencies, approval_id):
         path = wheels / Path(artifact.path).name
         _checked_copy(artifact, path)
         _unpack_wheel(path, site)
+    _verify_top_level(site)
     _verify_dependencies(site)
     backend_name, backend_version, _, _ = parse_wheel_filename(Path(backend.path).name)
     matches = [metadata.Distribution.at(p) for p in site.glob("*.dist-info")

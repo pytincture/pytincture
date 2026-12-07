@@ -97,7 +97,7 @@ None.
 - Needs: S-1.
 - Done 2026-12-07: `pytest tests/test_live_microapps.py -k never_imports` → 1 passed. The BFF imports a top-level package of the release, so the release still reaches the children. With the worker change stashed, the worker ran the release's `uvicorn` and exited at startup. Full suite: 1593 passed, 1 skipped. Microapp e2e: 2 passed; its sandboxed test loads the page in real Pyodide, which covers likely failure 1.
 
-### [ ] S-3: Install refuses standard-library and `pytincture` top-level names
+### [x] S-3: Install refuses standard-library and `pytincture` top-level names
 - Files: `pytincture/microapps/manager.py` (`_verify_dependencies` or a new
   `_verify_top_level(site)` called from `_stage_release`), `tests/test_live_microapps.py`.
 - Values: error text `Microapp wheels cannot provide top-level module <name>`. Names
@@ -106,6 +106,7 @@ None.
 - Check: install of a wheel shipping `json.py`, `logging/` or `pytincture/` fails with
   that message and leaves no staged release. A wheel shipping its own `requests/` still installs.
 - Needs: nothing.
+- Done 2026-12-07: `pytest tests/test_live_microapps.py -k "top_level or bundled"` → 5 passed: `json.py`, `logging/`, `pytincture/` and `asyncio.pyc` are refused with no catalog change and no `site` folder left; a bundled `requests/` installs and its BFF answers; a `.pth` file's code never runs (likely failure 3). With the check turned off, the 4 refusal tests fail. Full suite: 1598 passed, 1 skipped.
 
 ### [ ] S-4: Docs and the draft PR
 - Files: `demo/microapp-sandbox/README.md` (add to the list of what's confined: release
@@ -138,3 +139,4 @@ None.
 
 ## Decided while building
 - **D-5: Import paths are checked when the executor is created, and resolved with `realpath`.** A bad value fails at startup, like the scratch limits (limits plan D-12). Any `sys.path` entry that resolves to an import path is left out of the fork server's starting path, so a worker that still has the release on its path (S-2 not done, or a non-live deployment) doesn't undo S-1. Cost if wrong: none expected.
+- **D-6: Top-level `.pyc` files count as modules too.** Python imports a sourceless `json.pyc` from a path entry, so `.py` and `.pyc` stems are both checked; `__pycache__` is skipped. Cost if wrong: none.

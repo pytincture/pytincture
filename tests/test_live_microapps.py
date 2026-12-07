@@ -491,3 +491,61 @@ def test_a_sandboxed_worker_never_imports_release_code(tmp_path):
             await manager.close()
     asyncio.run(exercise())
     assert not marker.exists()
+
+
+def _with_extra_files(tmp_path, extra, name="demo_backend"):
+    """The standard orders release, with extra files in its backend wheel."""
+    backend, browser = artifacts(tmp_path)
+    with zipfile.ZipFile(backend.path) as archive:
+        files = {entry: archive.read(entry).decode() for entry in archive.namelist()
+                 if ".dist-info/" not in entry}
+    rebuilt = tmp_path / "rebuilt"
+    rebuilt.mkdir()
+    return wheel(rebuilt, name, "0.1.0", {**files, **extra}), browser
+
+
+@pytest.mark.parametrize("extra,name", [
+    ({"json.py": "x = 1\n"}, "json"),
+    ({"logging/__init__.py": "x = 1\n"}, "logging"),
+    ({"pytincture/__init__.py": "x = 1\n"}, "pytincture"),
+    ({"asyncio.pyc": "not really bytecode"}, "asyncio"),
+], ids=["module", "package", "framework", "bytecode"])
+def test_install_refuses_top_level_names_that_replace_host_modules(tmp_path, extra, name):
+    backend, browser = _with_extra_files(tmp_path, extra)
+
+    async def exercise():
+        manager = LiveMicroappManager(tmp_path / "store", PytinctureConfig())
+        await manager.start()
+        try:
+            with pytest.raises(ValueError, match=f"cannot provide top-level module {name}$"):
+                await manager.install("orders", backend, browser, approval_id="review")
+            assert manager.catalog()["revision"] == 0
+        finally:
+            await manager.close()
+    asyncio.run(exercise())
+    leftovers = [p for p in (tmp_path / "store").rglob("site") if p.is_dir()]
+    assert leftovers == []
+
+
+def test_install_allows_bundled_packages_and_ignores_pth_files(tmp_path):
+    marker = tmp_path / "pth-ran"
+    backend, browser = _with_extra_files(tmp_path, {
+        "requests/__init__.py": "x = 1\n",
+        "zz_hook.pth": f"import os; open({str(marker)!r}, 'w').close()\n",
+    })
+
+    async def exercise():
+        manager = LiveMicroappManager(tmp_path / "store", PytinctureConfig())
+        host = create_microapp_host(create_app(), manager, authorize=lambda scope, app: True)
+        await manager.start()
+        try:
+            release = await manager.install("orders", backend, browser, approval_id="review")
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=host),
+                                         base_url="http://127.0.0.1") as client:
+                response = await client.post(release["bff_base"] + "/classcall/services.py/Data/read",
+                                             json={"args": [], "kwargs": {}})
+                assert response.json() == 42
+        finally:
+            await manager.close()
+    asyncio.run(exercise())
+    assert not marker.exists()
