@@ -158,7 +158,7 @@ Status: approved 2026-12-07
 - Needs: nothing (it can be built in parallel with S-1 to S-4)
 - Done 2026-12-07: `npm test` → 83 passed, including a new `streamBff` test (NDJSON split across chunks, raw text, close aborts the fetch and cancels the body exactly once, 404 aborts, bad target refused). pytest: `test_generated_proxies_stream_through_the_bridge` builds a wheel with an NDJSON and a raw stream method, checks the stub imports the bridge's `Stream`, and drives both through a live worker. The GET-only refusal still holds. Bundles and `integrity/pytincture-1.0.4.json` regenerated with `node build.mjs` and `generate-integrity-manifest.mjs`. Full suite: 1573 passed, 1 skipped.
 
-### [ ] S-6: End-to-end in real Pyodide with a sandboxed wheel
+### [x] S-6: End-to-end in real Pyodide with a sandboxed wheel
 - Files:
   - `tests/live_microapp_server.py`: a second, sandboxed manager (`LiveMicroappManager(..., sandbox=True)`) and its app, plus test-only endpoints that set and read gate files in the release's scratch folder
   - `tests/test_live_microapps.py` (`artifacts`): a stream app whose BFF yields `"first"`, writes `waiting`, polls for `go`, yields `"second"` and finishes. A second method in the same class is an ordinary JSON call.
@@ -173,6 +173,7 @@ Status: approved 2026-12-07
 
   The fixture logs the Landlock ABI, and the test fails, rather than skipping, if the sandbox is unavailable.
 - Needs: S-3, S-4, S-5
+- Done 2026-12-07: `npx playwright test --config playwright.microapps.config.mjs` → 2 passed, 4 runs in a row (Landlock ABI 11 here). The stream app's browser wheel comes from the real `build_browser_wheel`, so the bridge's `Stream` runs in real Pyodide. Against the proxy from before S-4, step 5 fails (three children still running after 2 s). Not yet run in CI: the spike branch has no PR, and CI runs only on PRs, `main` or a manual dispatch. Full pytest: 1573 passed, 1 skipped.
 
 ### [ ] S-7: Docs and changelog
 - Files:
@@ -209,3 +210,4 @@ Status: approved 2026-12-07
 - **D-17: A crash surfaces exactly like a trusted generator that raises.** The response is cut off and the test client sees the same exception type. Nothing about the error leaves the child, and the finish log says `reason=failed`. The stream wrapper in `app.py` moved above the isolated branch so both modes share it; it is told about the child so it can report `failed` and the child's own limit violations. (Claude)
 - **D-18: `readBffStream` lives in `microapps.js`, not `browser-runtimes.js`.** The service worker precaches `microapps.js` but not `browser-runtimes.js`. If `microapps.js` imported the reader, an offline microapp page could no longer load. So `browser-runtimes.js` imports it from `microapps.js` instead, and the behaviour is the same in both places. (Claude)
 - **D-19: Raw microapp streams have no item boundaries,** as in trusted mode: two raw items can reach the browser as one chunk. NDJSON keeps one value per item. The bridge test checks only the joined raw text. (Claude)
+- **D-20: The sandboxed e2e has its own manager and page.** `live_microapp_server.py` nests a second host (`/_sandboxed`, `sandbox=True`) around the first, and `/sandboxed` is the same platform page pointed at that catalog. The existing unsandboxed test is unchanged. The stream app publishes `feedFull`, `feedEarly` and `feedOrdinary` on `globalThis` so the test can run each step on demand. (Claude)

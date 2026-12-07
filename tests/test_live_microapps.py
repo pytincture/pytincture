@@ -49,6 +49,76 @@ def artifacts(tmp_path, version="0.1.0", value=42):
     return backend, BrowserArtifact(browser, "demo_live_ui:mount")
 
 
+
+STREAM_BFF = """import os, time
+from pytincture.dataclass import backend_for_frontend, bff_stream
+
+@backend_for_frontend
+class Feed:
+    def __init__(self, _user): pass
+
+    def value(self):
+        return 7
+
+    @bff_stream()
+    def gated(self):
+        # A sandboxed child's working folder is its release's scratch folder.
+        with open('pids', 'a') as pids:
+            pids.write(str(os.getpid()) + chr(10))
+        yield 'first'
+        open('waiting', 'w').close()
+        deadline = time.monotonic() + 60
+        while not os.path.exists('go') and time.monotonic() < deadline:
+            time.sleep(0.05)
+        yield 'second'
+"""
+STREAM_UI = """import js
+from pyodide.ffi import create_proxy
+from streams import Feed
+
+async def mount(context):
+    root = context.root
+    def show(text):
+        root.textContent = text
+
+    async def full():
+        seen = []
+        async for item in Feed().gated():
+            seen.append(item)
+            show('Stream: ' + ' '.join(seen))
+        show('Stream: ' + ' '.join(seen) + ' (done)')
+
+    async def early():
+        stream = Feed().gated()
+        first = await stream.__anext__()
+        await stream.aclose()
+        show('Closed after ' + first)
+
+    async def ordinary():
+        show('Value: ' + str(await Feed().value_async()))
+
+    js.feedFull = create_proxy(full)
+    js.feedEarly = create_proxy(early)
+    js.feedOrdinary = create_proxy(ordinary)
+    show('Feed ready')
+"""
+
+
+def stream_artifacts(tmp_path):
+    """A sandboxed stream app whose browser wheel comes from the real builder."""
+    from pytincture.microapps.browser_wheel import build_browser_wheel
+    root = tmp_path / "stream-source"
+    root.mkdir()
+    (root / "feed.py").write_text("from client import mount\n")
+    (root / "client.py").write_text(STREAM_UI)
+    (root / "streams.py").write_text(STREAM_BFF)
+    build_app_manifest(root, "feed")
+    backend = wheel(tmp_path, "feed_backend", "0.1.0",
+                    {"feed_backend/apps/" + p.name: p.read_text() for p in root.iterdir()})
+    browser = build_browser_wheel(backend, tmp_path / "stream-public", namespace="feed_live_ui",
+                                  entrypoint="client:mount")
+    return backend, browser
+
 def test_install_while_host_and_client_are_running_and_restart(tmp_path):
     backend, browser = artifacts(tmp_path)
     async def exercise():
