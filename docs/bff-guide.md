@@ -59,6 +59,10 @@ timed-out synchronous work retains its slot until its worker thread actually
 finishes. Streaming responses—including a `StreamingResponse` returned by app
 code—are wrapped with item, byte, idle, and wall-time limits. Tune the
 `BFF_*` settings for the worker count and expected page-sized payloads.
+In `isolated-process` mode each call also has a CPU-time limit,
+`BFF_ISOLATED_CPU_SECONDS`, which a `@bff_limits(call_timeout_seconds=...)`
+declaration does not raise. A CPU-bound method with a long timeout needs a
+matching CPU limit; see [Configuration](configuration.md).
 
 Discovery records the canonical regular source file and its SHA-256 digest.
 Execution reopens that file without following symlinks and requires the digest
