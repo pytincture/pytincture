@@ -265,6 +265,7 @@ DENIED_SYSCALLS = (
     "iopl", "ioperm",
 )
 _PR_SET_PDEATHSIG = 1
+_CLONE_THREAD = 0x00010000
 _CLONE_NAMESPACES = (0x00000080, 0x00020000, 0x02000000, 0x04000000, 0x08000000,
                      0x10000000, 0x20000000, 0x40000000)
 
@@ -331,6 +332,13 @@ def apply_seccomp(*, allow_tcp: bool = False) -> int:
         rule(_errno_action(errno.EPERM), "prctl", _ArgCmp(0, _SCMP_CMP_EQ, _PR_SET_PDEATHSIG, 0))
         for flag in _CLONE_NAMESPACES:
             rule(_errno_action(errno.EPERM), "clone", _ArgCmp(0, _SCMP_CMP_MASKED_EQ, flag, flag))
+        # Threads only: a clone without CLONE_THREAD is a new process (fork,
+        # vfork, posix_spawn). Refusing them stops fork bombs, and stops
+        # processes outliving their call (only the direct child dies with the
+        # fork server). EPERM rather than EAGAIN, so callers don't retry.
+        rule(_errno_action(errno.EPERM), "clone", _ArgCmp(0, _SCMP_CMP_MASKED_EQ, _CLONE_THREAD, 0))
+        for syscall_name in ("fork", "vfork"):  # Absent on some architectures.
+            rule(_errno_action(errno.EPERM), syscall_name)
         if not allow_tcp:
             # Unix socket pairs keep asyncio working; every network family is refused.
             rule(_errno_action(errno.EACCES), "socket", _ArgCmp(0, _SCMP_CMP_NE, socket.AF_UNIX, 0))

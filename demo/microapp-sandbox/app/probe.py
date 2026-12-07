@@ -159,6 +159,23 @@ def _udp_socket():
     return "created a UDP socket"
 
 
+def _fork():
+    pid = os.fork()
+    if pid == 0:
+        os._exit(0)
+    os.waitpid(pid, 0)
+    return f"started process {pid}"
+
+
+def _thread():
+    import threading
+    box = []
+    worker = threading.Thread(target=lambda: box.append(threading.get_native_id()))
+    worker.start()
+    worker.join()
+    return f"thread {box[0]} ran"
+
+
 def _signal_parent():
     os.kill(os.getppid(), 0)  # Signal 0 only checks permission.
     return f"may signal pid {os.getppid()}"
@@ -175,6 +192,8 @@ CHECKS = (
     ("Write outside its scratch folder", "blocked", _write_outside_scratch),
     ("Change its own installed code", "blocked", _modify_own_code),
     ("Run another program", "blocked", _run_program),
+    ("Start another process (fork)", "blocked", _fork),
+    ("Start a thread", "allowed", _thread),
     ("Read its parent process's memory", "blocked", _read_parent_memory),
     ("Signal its parent process", "blocked", _signal_parent),
     ("Open a TCP connection to PyTincture (port 8000)", "allowed" if SYSTEM else "blocked",

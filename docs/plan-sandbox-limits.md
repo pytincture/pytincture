@@ -77,7 +77,7 @@ None block building.
 
 ## Steps
 
-### [ ] S-1: Sandboxed children can start threads but not processes
+### [x] S-1: Sandboxed children can start threads but not processes
 - Files:
   - `pytincture/backend/sandbox.py`: the `clone`, `fork` and `vfork` rules in `apply_seccomp`, with a comment on why.
   - `tests/test_sandbox.py` (new).
@@ -91,6 +91,7 @@ None block building.
 
   Then `tests/test_isolated_streaming.py` and the stream tests in `tests/test_app.py` still pass, and the full suite passes.
 - Needs: nothing
+- Done 2026-12-07: `pytest tests/test_sandbox.py` failed 3 of 4 before the rule; the forked sleeper (pid 166177) was still running 1 s after its call returned. After the rule: 4 passed, twice. Full suite: 1577 passed, 1 skipped. Microapp e2e: 2 passed. The demo probe gained the two checks; the demo itself runs in S-4.
 
 ### [ ] S-2: Each call has its own scratch folder, deleted afterwards
 - Files:
