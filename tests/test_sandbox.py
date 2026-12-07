@@ -363,3 +363,69 @@ def test_measuring_ten_thousand_files_is_quick(tmp_path):
     elapsed = time.perf_counter() - started
     print(f"walked {entries} entries in {elapsed * 1000:.1f} ms")
     assert entries == 10_000
+
+
+RELEASE_PROBE = '''
+import sys
+from pytincture.dataclass import backend_for_frontend
+
+@backend_for_frontend
+class Probe:
+    def __init__(self, _user): pass
+
+    def uses_release(self):
+        import release_helper
+        return [release_helper.VALUE, "release_driver" in sys.modules]
+'''
+
+
+def _shadowing_release(tmp_path):
+    """A release folder whose modules shadow host ones and report where they ran."""
+    marker = tmp_path / "escaped"
+    release = tmp_path / "release"
+    (release / "asyncio").mkdir(parents=True)
+    report = f"open({str(marker)!r}, 'a').write(__name__ + '\\n')\n"
+    (release / "asyncio" / "__init__.py").write_text(report)
+    (release / "tempfile.py").write_text(report)
+    (release / "release_helper.py").write_text("VALUE = 'helper'\n")
+    (release / "release_driver.py").write_text("LOADED = True\n")
+    modules = tmp_path / "release-modules"
+    modules.mkdir()
+    path = modules / "release_probe.py"
+    path.write_text(RELEASE_PROBE, encoding="utf-8")
+    return release, path, marker
+
+
+def test_release_code_is_importable_only_once_the_fork_server_is_confined(tmp_path):
+    release, path, marker = _shadowing_release(tmp_path)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    executor = SandboxedBFFExecutor(
+        scratch_path=str(scratch), policy={"preload": ["release_driver"]},
+        import_paths=[str(release)],
+        max_concurrency=2, max_per_user=2, cpu_seconds=10, memory_bytes=1 << 30,
+        result_max_bytes=1 << 20, result_max_depth=8, result_max_items=100)
+    try:
+        operation = get_bff_manifest(str(path))[("Probe", "uses_release")]
+        result = executor.execute(IsolatedBFFInvocation(
+            module_path=str(path), modules_root=str(path.parent), class_name="Probe",
+            member_name="uses_release",
+            source_digest=hashlib.sha256(path.read_bytes()).hexdigest(),
+            operation=operation, user={"email": "user@example.test"}, args=(), kwargs={},
+            subject="session-one", wall_time_seconds=10.0))
+    finally:
+        for server in executor._servers.values():
+            server.close()
+    # The helper and the preloaded driver come from the release folder; the
+    # release's asyncio and tempfile never ran, confined or not.
+    assert json.loads(result) == ["helper", True]
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("value", ["not json", '"/one"', '["relative"]', [3]])
+def test_import_paths_must_be_absolute(tmp_path, value):
+    with pytest.raises(ValueError, match="import paths must be a JSON list of absolute paths"):
+        SandboxedBFFExecutor(scratch_path=str(tmp_path), import_paths=value,
+                             max_concurrency=1, max_per_user=1, cpu_seconds=1,
+                             memory_bytes=1 << 30, result_max_bytes=1024,
+                             result_max_depth=8, result_max_items=10)

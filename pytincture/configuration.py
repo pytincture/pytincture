@@ -728,6 +728,12 @@ class PytinctureConfig:
         "Experimental: files, folders and links one sandboxed-process call may create in its scratch folder (default 10000).",
         kw_only=True,
     )
+    bff_sandbox_import_paths: Optional[str] = _setting(
+        None,
+        "BFF_SANDBOX_IMPORT_PATHS",
+        "Experimental: JSON list of absolute folders holding release code for sandboxed-process children. They are importable only after the fork server is confined, never in the worker. Set by the live microapp manager.",
+        kw_only=True,
+    )
     bff_sandbox_policy: Optional[str] = _setting(
         None,
         "BFF_SANDBOX_POLICY",
@@ -1478,6 +1484,14 @@ class PytinctureConfig:
             )
         if execution_mode == "sandboxed-process" and not self.bff_sandbox_scratch_path:
             raise ValueError("sandboxed-process requires bff_sandbox_scratch_path")
+        if self.bff_sandbox_import_paths is not None:
+            try:
+                import_paths = json.loads(self.bff_sandbox_import_paths)
+            except ValueError:
+                import_paths = None
+            if not isinstance(import_paths, list) or not all(
+                    isinstance(path, str) and os.path.isabs(path) for path in import_paths):
+                raise ValueError("bff_sandbox_import_paths must be a JSON list of absolute paths")
         for name in ("bff_sandbox_scratch_max_bytes", "bff_sandbox_scratch_max_files"):
             value = getattr(self, name)
             if type(value) is not int or value <= 0:

@@ -571,6 +571,10 @@ def serve(control_fd: int) -> None:
     apply_landlock(_rules(config, policy, config["scratch"]),
                    tcp_connect_ports=policy.tcp_connect_ports)
     import importlib
+    # Release code becomes importable only now that this process is confined,
+    # so a release module named like a host module can't run unconfined.
+    sys.path[:0] = config.get("import_paths", [])
+    importlib.invalidate_caches()
     for module in policy.preload:
         importlib.import_module(module)
     server_pid = os.getpid()
@@ -724,8 +728,9 @@ class SandboxForkServer:
     """Start and talk to one fork server owned by this worker process."""
 
     def __init__(self, scratch: str, *, policy=None, read_paths=None, start_timeout: float = 30.0,
-                 idle_seconds: float = IDLE_SECONDS, modules_root=None,
+                 idle_seconds: float = IDLE_SECONDS, modules_root=None, import_paths=(),
                  scratch_max_bytes: int = SCRATCH_MAX_BYTES, scratch_max_files: int = SCRATCH_MAX_FILES):
+        self.import_paths = import_path_list(import_paths)
         for name, value in (("scratch_max_bytes", scratch_max_bytes),
                             ("scratch_max_files", scratch_max_files)):
             if type(value) is not int or value <= 0:
@@ -738,7 +743,8 @@ class SandboxForkServer:
         # Only granted variables are copied, from this worker's own environment.
         self.environment = {name: os.environ[name] for name in self.policy.environment
                             if name in os.environ}
-        self.read_paths = list(read_paths) if read_paths is not None else _code_paths()
+        self.read_paths = list(read_paths) if read_paths is not None else _code_paths(self.import_paths)
+        self.read_paths.extend(path for path in self.import_paths if path not in self.read_paths)
         if modules_root and os.path.realpath(modules_root) not in self.read_paths:
             self.read_paths.append(os.path.realpath(modules_root))
         self.start_timeout = start_timeout
@@ -753,7 +759,11 @@ class SandboxForkServer:
             if self._control is not None:
                 self._control.close()
             ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-            bootstrap = (f"import sys; sys.path[:0] = {sys.path!r}; "
+            # The fork server starts with the host's import path only; it adds
+            # import_paths itself once it is confined.
+            host_path = [entry for entry in sys.path
+                         if not entry or os.path.realpath(entry) not in self.import_paths]
+            bootstrap = (f"import sys; sys.path[:0] = {host_path!r}; "
                          f"from pytincture.backend.sandbox import serve; serve({theirs.fileno()})")
             try:
                 self._process = subprocess.Popen(
@@ -763,6 +773,7 @@ class SandboxForkServer:
             finally:
                 theirs.close()
             ours.sendall(json.dumps({"scratch": self.scratch, "read_paths": self.read_paths,
+                                     "import_paths": self.import_paths,
                                      "scratch_max_bytes": self.scratch_max_bytes,
                                      "scratch_max_files": self.scratch_max_files,
                                      "policy": self.policy.to_dict(),
@@ -824,12 +835,32 @@ class SandboxForkServer:
                 self._process = None
 
 
-def _code_paths() -> list[str]:
+def _code_paths(exclude=()) -> list[str]:
     """Directories holding Python and installed code, never the working tree."""
     paths = []
     for entry in sys.path:
         if entry and os.path.isdir(entry):
             resolved = os.path.realpath(entry)
-            if resolved not in paths:
+            if resolved not in paths and resolved not in exclude:
                 paths.append(resolved)
     return paths
+
+
+def import_path_list(value) -> list[str]:
+    """Release code folders: absolute paths, as a list or a JSON list."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            raise ValueError("sandbox import paths must be a JSON list of absolute paths") from None
+    if not isinstance(value, (list, tuple)) or not all(
+            isinstance(path, str) and os.path.isabs(path) for path in value):
+        raise ValueError("sandbox import paths must be a JSON list of absolute paths")
+    resolved = []
+    for path in value:
+        real = os.path.realpath(path)
+        if real not in resolved:
+            resolved.append(real)
+    return resolved

@@ -5618,6 +5618,7 @@ if BFF_EXECUTION_MODE not in {"trusted-thread", "isolated-process", "sandboxed-p
     raise RuntimeError("BFF_EXECUTION_MODE must be trusted-thread, isolated-process or sandboxed-process")
 BFF_SANDBOX_SCRATCH_PATH = os.getenv("BFF_SANDBOX_SCRATCH_PATH") or None
 BFF_SANDBOX_POLICY = os.getenv("BFF_SANDBOX_POLICY") or None
+BFF_SANDBOX_IMPORT_PATHS = os.getenv("BFF_SANDBOX_IMPORT_PATHS") or None
 
 
 def _positive_int_setting(name: str, default: int) -> int:
@@ -5713,7 +5714,8 @@ if BFF_EXECUTION_MODE == "sandboxed-process":
     BFF_ISOLATED_EXECUTOR = SandboxedBFFExecutor(
         scratch_path=BFF_SANDBOX_SCRATCH_PATH, policy=BFF_SANDBOX_POLICY,
         scratch_max_bytes=BFF_SANDBOX_SCRATCH_MAX_BYTES,
-        scratch_max_files=BFF_SANDBOX_SCRATCH_MAX_FILES, **_BFF_EXECUTOR_OPTIONS
+        scratch_max_files=BFF_SANDBOX_SCRATCH_MAX_FILES,
+        import_paths=BFF_SANDBOX_IMPORT_PATHS, **_BFF_EXECUTOR_OPTIONS
     )
 elif BFF_EXECUTION_MODE == "isolated-process":
     BFF_ISOLATED_EXECUTOR = ProcessIsolatedBFFExecutor(**_BFF_EXECUTOR_OPTIONS)

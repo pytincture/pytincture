@@ -60,7 +60,7 @@ releases. This plan stops that, so the sandbox boundary holds against a hostile 
 None.
 
 ## Steps
-### [ ] S-1: The fork server confines itself before release code is importable
+### [x] S-1: The fork server confines itself before release code is importable
 - Files: `pytincture/backend/sandbox.py`, `pytincture/backend/execution.py`,
   `pytincture/backend/app.py`, `pytincture/configuration.py`, `docs/configuration.md`,
   `tests/test_sandbox.py`.
@@ -77,6 +77,7 @@ None.
   and the marker doesn't exist. It must fail before the change (marker written by the fork
   server). Full suite and microapp e2e still pass.
 - Needs: nothing.
+- Done 2026-12-07: `pytest tests/test_sandbox.py -k "release_code or import_paths"` → 5 passed. The same release folder put on the worker's path as today (no `import_paths`): its `asyncio` and `tempfile` ran in the fork server before Landlock (marker written twice, once per retry), and the call failed. Full suite: 1592 passed, 1 skipped. Microapp e2e: 2 passed.
 
 ### [ ] S-2: The sandboxed worker never puts the release on its import path
 - Files: `pytincture/microapps/worker.py`, `pytincture/microapps/manager.py`,
@@ -135,3 +136,4 @@ None.
 - Refusing wheels that bundle copies of host packages.
 
 ## Decided while building
+- **D-5: Import paths are checked when the executor is created, and resolved with `realpath`.** A bad value fails at startup, like the scratch limits (limits plan D-12). Any `sys.path` entry that resolves to an import path is left out of the fork server's starting path, so a worker that still has the release on its path (S-2 not done, or a non-live deployment) doesn't undo S-1. Cost if wrong: none expected.
