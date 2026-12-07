@@ -612,6 +612,11 @@ class PytinctureConfig:
         "PYTINCTURE_UVICORN_ACCESS_LOG",
         "Enable sanitized path-only Uvicorn access logs.",
     )
+    tls_hybrid: Optional[str] = _setting(
+        None,
+        "PYTINCTURE_TLS_HYBRID",
+        "Hybrid post-quantum TLS on PyTincture's own HTTPS listener: prefer or require X25519MLKEM768. Unset changes nothing; behind a TLS-terminating proxy, set it on the proxy.",
+    )
     login_rate_limit_attempts: int = _setting(
         20, "AUTH_LOGIN_RATE_LIMIT_ATTEMPTS", "Password attempts per peer and window."
     )
@@ -1208,6 +1213,10 @@ class PytinctureConfig:
         object.__setattr__(self, "cookie_namespace", validate_cookie_namespace(self.cookie_namespace))
         if self.max_request_body_bytes <= 0:
             raise ValueError("max_request_body_bytes must be greater than zero")
+        tls_hybrid = (self.tls_hybrid or "").strip().lower() or None
+        if tls_hybrid not in (None, "prefer", "require"):
+            raise ValueError("PYTINCTURE_TLS_HYBRID must be prefer or require (or unset)")
+        object.__setattr__(self, "tls_hybrid", tls_hybrid)
         if self.saml_transaction_ttl_seconds <= 0:
             raise ValueError("saml_transaction_ttl_seconds must be greater than zero")
         if self.saml_response_max_bytes <= 0:

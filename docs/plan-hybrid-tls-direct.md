@@ -104,7 +104,7 @@ matrix (#434) and the runbook (#435) are separate.
 None.
 
 ## Steps
-### [ ] S-1: The setting and the startup checks
+### [x] S-1: The setting and the startup checks
 - Files: `pytincture/configuration.py` (`tls_hybrid`), new `pytincture/tls.py`
   (`uvicorn_tls_options`, the checks, and a factory placeholder that S-2 fills),
   `pytincture/__init__.py` (`launch_service` and `main` use it),
@@ -120,6 +120,7 @@ None.
   Then the full suite, and the release-artifact check
   (`build`, `normalize_sdist`, `inspect_release_artifacts.py`).
 - Needs: nothing.
+- Done 2026-12-07: `pytest tests/test_tls.py` on 3.13.15 → 14 passed. That covers unset (empty, the two files, and the password forwarded), the mode read from the environment, each D-7 error with its exact text, the installed Uvicorn having the hook, `main()` passing the factory to `uvicorn.run`, and `launch_service` raising before any process starts. Likely failure 1: a real `launch_service` with `prefer` and a self-signed certificate served HTTPS on 127.0.0.1:18443, and `openssl s_client -groups X25519MLKEM768` negotiated `X25519MLKEM768` over TLSv1.3 (OpenSSL's default order, the factory still a no-op). Full suite: 1545 passed, 1 skipped. The release inspection (`build`, `normalize_sdist`, `inspect_release_artifacts.py`) passes.
 
 ### [ ] S-2: The context factory and its handshake check
 - Files: `pytincture/tls.py`, `tests/test_tls.py`.
@@ -178,3 +179,4 @@ None.
 - Outbound (client) hybrid TLS.
 
 ## Decided while building
+- **D-8: The Python version is read through `tls._python_version()`, so tests can fake it.** Patching `sys.version_info` breaks pytest itself. Unknown values are normalised in `PytinctureConfig`: blank means unset, and case is ignored (`Prefer` → `prefer`). Cost if wrong: none.

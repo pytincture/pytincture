@@ -152,14 +152,15 @@ def main(port, ssl_keyfile=None, ssl_certfile=None, modules_folder=None, host=No
 
     bind_host = _loopback_bind_host(host)
     config = PytinctureConfig.from_env()
+    from .tls import uvicorn_tls_options
     run_kwargs = dict(
         host=bind_host,
         port=port,
         log_level=config.log_level.lower(),
         access_log=config.uvicorn_access_log,
         reload=False,
-        ssl_keyfile=ssl_keyfile,
-        ssl_certfile=ssl_certfile,
+        # Built here, in the child: the context factory never crosses processes.
+        **uvicorn_tls_options(config, certfile=ssl_certfile, keyfile=ssl_keyfile),
     )
     if config.uvicorn_access_log:
         run_kwargs["log_config"] = _sanitized_uvicorn_log_config()
@@ -211,7 +212,8 @@ def launch_service(
 
     # Validate the exact environment before a child process or network listener
     # is created. The child constructs the ASGI app through the same typed path.
-    PytinctureConfig.from_env()
+    from .tls import uvicorn_tls_options
+    uvicorn_tls_options(PytinctureConfig.from_env(), certfile=ssl_certfile, keyfile=ssl_keyfile)
 
     bind_host = _loopback_bind_host(host)
     main_application = __getattr__("Process")(
