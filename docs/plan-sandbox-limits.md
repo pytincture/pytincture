@@ -93,7 +93,7 @@ None block building.
 - Needs: nothing
 - Done 2026-12-07: `pytest tests/test_sandbox.py` failed 3 of 4 before the rule; the forked sleeper (pid 166177) was still running 1 s after its call returned. After the rule: 4 passed, twice. Full suite: 1577 passed, 1 skipped. Microapp e2e: 2 passed. The demo probe gained the two checks; the demo itself runs in S-4.
 
-### [ ] S-2: Each call has its own scratch folder, deleted afterwards
+### [x] S-2: Each call has its own scratch folder, deleted afterwards
 - Files:
   - `pytincture/backend/sandbox.py`: `serve`, `_child` and `_rules`, which gains the writable folder as an argument.
   - `tests/test_sandbox.py`.
@@ -107,6 +107,7 @@ None block building.
 
   Then the full suite, `npm test`, and `npx playwright test --config playwright.microapps.config.mjs` pass.
 - Needs: S-1
+- Done 2026-12-07: `pytest tests/test_sandbox.py` → 8 passed. Covered: separate folders with the right `cwd`, `HOME` and `TMPDIR`, each gone within 1 s; a streaming call's folder kept while it streams, and unreadable and unwritable to another call, as is the scratch root; a `chmod 0` folder deleted; a dead server's folder removed while a live one's stays. Full suite: 1581 passed, 1 skipped. Microapp e2e: 2 passed, twice (gate files now in a granted folder, found through `sandbox_grants()`). `npm test`: 83 passed.
 
 ### [ ] S-3: Scratch use is capped per call
 - Files:
@@ -159,3 +160,6 @@ None block building.
 - **Keeping a per-release cache folder between calls:** use a `write_paths` grant (D-3).
 
 ## Decided while building
+
+- **D-9: Call folders are numbered by a per-server counter** (`<server>/1`, `<server>/2`, …), not by pid. The fork server creates the folder before forking, when the pid isn't known yet, and the server's own folder already makes the name unique. (Claude)
+- **D-10: A server folder with no lock file is deleted only once it's over 60 s old.** A server creates its folder a moment before its lock file, and a server starting at that same moment mustn't delete it. A crash in that moment leaves a folder that the next server start after 60 s removes. (Claude)

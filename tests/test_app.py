@@ -4075,7 +4075,11 @@ def _stream_app(monkeypatch, tmp_path, mode):
     if mode == "sandboxed-process":
         scratch = tmp_path / "scratch"
         scratch.mkdir(exist_ok=True)
-        executor = SandboxedBFFExecutor(scratch_path=str(scratch), **options)
+        # Each call's scratch folder is private and deleted afterwards, so
+        # the tests' pid files go to a granted folder instead.
+        executor = SandboxedBFFExecutor(scratch_path=str(scratch),
+                                        policy={"write_paths": [str(_writable(tmp_path, mode))]},
+                                        **options)
     else:
         executor = ProcessIsolatedBFFExecutor(**options)
     monkeypatch.setattr(backend_app, "BFF_ISOLATED_EXECUTOR", executor)
@@ -4084,8 +4088,8 @@ def _stream_app(monkeypatch, tmp_path, mode):
 
 
 def _writable(tmp_path, mode):
-    """A folder the child may write its pid to: sandboxed children only get scratch."""
-    folder = tmp_path / ("scratch" if mode == "sandboxed-process" else "pids")
+    """A folder the child may write its pid to (granted to sandboxed children)."""
+    folder = tmp_path / "pids"
     folder.mkdir(exist_ok=True)
     return folder
 

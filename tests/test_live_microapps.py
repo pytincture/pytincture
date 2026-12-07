@@ -52,6 +52,7 @@ def artifacts(tmp_path, version="0.1.0", value=42):
 
 STREAM_BFF = """import os, time
 from pytincture.dataclass import backend_for_frontend, bff_stream
+from pytincture.microapps import sandbox_grants
 
 @backend_for_frontend
 class Feed:
@@ -62,7 +63,8 @@ class Feed:
 
     @bff_stream()
     def gated(self):
-        # A sandboxed child's working folder is its release's scratch folder.
+        # Gate files live in a folder the platform granted this release.
+        os.chdir(sandbox_grants()['write_paths'][0])
         with open('pids', 'a') as pids:
             pids.write(str(os.getpid()) + chr(10))
         yield 'first'
@@ -395,9 +397,12 @@ def test_a_browser_leaving_mid_stream_stops_the_sandboxed_child(tmp_path):
         host = create_microapp_host(create_app(), manager, authorize=lambda scope, app: True)
         await manager.start()
         try:
+            # Call scratch folders are private, so the pid goes to a granted folder.
+            scratch = tmp_path / "granted"
+            scratch.mkdir()
             release = await manager.install("orders", backend, BrowserArtifact(ui, "demo_live_ui:mount"),
-                                            approval_id="review-1")
-            scratch = manager.store / release["id"] / release["release"] / "scratch"
+                                            approval_id="review-1",
+                                            sandbox_policy={"write_paths": [str(scratch)]})
             body = json.dumps({"args": [], "kwargs": {"folder": str(scratch)}}).encode()
             path = release["bff_base"] + "/classcall/services.py/Data/waits"
             scope = {

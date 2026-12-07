@@ -24,7 +24,10 @@ print(f"live microapp fixture: Landlock ABI {LANDLOCK_ABI}", flush=True)
 stream_backend, stream_browser = stream_artifacts(root)
 sandboxed = LiveMicroappManager(root / "sandboxed", PytinctureConfig(modules_path=str(root)),
                                 prefix="/_sandboxed", sandbox=True)
-stream_scratch = None
+# Call scratch folders are private, so the gate files live in a folder the
+# platform grants the stream release.
+stream_scratch = root / "stream-gates"
+stream_scratch.mkdir()
 base = FastAPI()
 base.mount("/frontend", StaticFiles(directory=Path(__file__).resolve().parents[1] / "pytincture/frontend"))
 
@@ -41,10 +44,8 @@ async def install():
 
 @base.post("/test-only-install-stream")
 async def install_stream():
-    global stream_scratch
-    release = await sandboxed.install("feed", stream_backend, stream_browser, approval_id="test-review")
-    stream_scratch = sandboxed.store / release["id"] / release["release"] / "scratch"
-    return release
+    return await sandboxed.install("feed", stream_backend, stream_browser, approval_id="test-review",
+                                   sandbox_policy={"write_paths": [str(stream_scratch)]})
 
 
 @base.get("/test-only-stream-state")

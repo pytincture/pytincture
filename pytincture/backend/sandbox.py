@@ -19,11 +19,14 @@ from __future__ import annotations
 import ctypes
 import ctypes.util
 import errno
+import fcntl
 import functools
 import json
 import os
 import pickle
+import secrets
 import select
+import shutil
 import signal
 import socket
 import stat
@@ -380,10 +383,11 @@ _DEADLINE_GRACE_SECONDS = 2.0
 IDLE_SECONDS = 60.0
 
 
-def _rules(config: dict, policy: SandboxPolicy) -> list:
-    """The Landlock rules shared by a fork server and its children."""
+def _rules(config: dict, policy: SandboxPolicy, writable: str) -> list:
+    """The Landlock rules of a fork server (writable: the scratch root) or a
+    child (writable: only its own call folder)."""
     rules = [(path, READ) for path in (*_SYSTEM_READ, *config["read_paths"])]
-    rules.append((config["scratch"], WRITE))
+    rules.append((writable, WRITE))
     rules.extend((path, DEVICE) for path in _DEVICES)
     rules.extend((path, READ) for path in policy.read_paths)
     rules.extend((path, WRITE) for path in policy.write_paths)
@@ -392,7 +396,76 @@ def _rules(config: dict, policy: SandboxPolicy) -> list:
     return rules
 
 
-def _child(fd: int, config: dict, server_pid: int) -> None:
+# Per-call scratch folders: <scratch>/calls/<server>/<call>/. Each fork server
+# holds an exclusive lock on its own <server>/.lock while it runs, so a new
+# server deletes only folders whose server is gone, even when several servers
+# (or several Pytincture workers) share one scratch root.
+_CALLS = "calls"
+_LOCK = ".lock"
+# A server folder with no lock file yet may be one being created right now.
+_UNLOCKED_GRACE_SECONDS = 60.0
+
+
+def _remove_tree(path) -> None:
+    """Delete a folder a child wrote, even entries it made unwritable. Never follows symlinks."""
+    retried = set()
+
+    def retry(function, target, _exc):
+        if target in retried:
+            return
+        retried.add(target)
+        for each in (os.path.dirname(target), target):
+            try:
+                if not os.path.islink(each):
+                    os.chmod(each, 0o700)
+            except OSError:
+                pass
+        try:
+            if os.path.isdir(target) and not os.path.islink(target):
+                shutil.rmtree(target, onexc=retry)
+            else:
+                os.unlink(target)
+        except OSError:
+            pass
+
+    shutil.rmtree(path, onexc=retry)
+
+
+def _claim_server_folder(scratch: Path) -> tuple[Path, int]:
+    """Create and lock this server's folder, and delete folders of dead servers."""
+    calls = scratch / _CALLS
+    calls.mkdir(parents=True, exist_ok=True)
+    mine = calls / f"{os.getpid()}-{secrets.token_hex(4)}"
+    mine.mkdir()
+    lock = os.open(mine / _LOCK, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    for entry in calls.iterdir():
+        if entry == mine or entry.is_symlink() or not entry.is_dir():
+            continue
+        try:
+            other = os.open(entry / _LOCK, os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            try:
+                if time.time() - entry.stat().st_mtime > _UNLOCKED_GRACE_SECONDS:
+                    _remove_tree(entry)
+            except OSError:
+                pass
+            continue
+        except OSError:
+            continue
+        try:
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(other)
+            continue  # Its server is alive.
+        try:
+            _remove_tree(entry)
+        finally:
+            os.close(other)
+    return mine, lock
+
+
+def _child(fd: int, config: dict, server_pid: int, call_folder: str) -> None:
     # Die with the fork server (which exits when its worker does).
     _libc().prctl(_PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0)
     if os.getppid() != server_pid:
@@ -408,12 +481,12 @@ def _child(fd: int, config: dict, server_pid: int) -> None:
     keep = sorted({0, 1, 2, fd})
     for low, high in zip(keep, keep[1:] + [os.sysconf("SC_OPEN_MAX")]):
         os.closerange(low + 1, high)
-    scratch = Path(config["scratch"])
-    (scratch / "tmp").mkdir(parents=True, exist_ok=True)
+    scratch = Path(call_folder)
     os.chdir(scratch)
     policy = SandboxPolicy.from_value(config["policy"])
-    # The fork server is already confined; this adds the child's own layer.
-    apply_landlock(_rules(config, policy), tcp_connect_ports=policy.tcp_connect_ports)
+    # The fork server is already confined; this adds the child's own layer,
+    # which may write only to this call's folder.
+    apply_landlock(_rules(config, policy, call_folder), tcp_connect_ports=policy.tcp_connect_ports)
     apply_seccomp(allow_tcp=bool(policy.tcp_connect_ports))
     os.environ.clear()
     from pytincture.backend.platform_context import SANDBOX_GRANTS_ENV
@@ -449,12 +522,24 @@ def serve(control_fd: int) -> None:
     # Confine the fork server itself before it imports anything the platform
     # asked for, so a preloaded library's import-time code is confined too.
     Path(config["scratch"]).mkdir(parents=True, exist_ok=True)
-    apply_landlock(_rules(config, policy), tcp_connect_ports=policy.tcp_connect_ports)
+    server_folder, _lock = _claim_server_folder(Path(config["scratch"]))
+    apply_landlock(_rules(config, policy, config["scratch"]),
+                   tcp_connect_ports=policy.tcp_connect_ports)
     import importlib
     for module in policy.preload:
         importlib.import_module(module)
     server_pid = os.getpid()
     children: dict[int, float] = {}  # pidfd -> kill deadline (monotonic)
+    folders: dict[int, Path] = {}  # pidfd -> that call's scratch folder
+    # The lock descriptor stays open (and the folder ours) until this process exits.
+    try:
+        _serve_loop(control, config, server_pid, server_folder, children, folders, idle_seconds)
+    finally:
+        _remove_tree(server_folder)
+
+
+def _serve_loop(control, config, server_pid, server_folder, children, folders, idle_seconds):
+    calls = 0
     last_active = time.monotonic()
     while True:
         now = time.monotonic()
@@ -479,6 +564,7 @@ def serve(control_fd: int) -> None:
             if pidfd is not control and pidfd in children:
                 os.close(pidfd)
                 del children[pidfd]
+                _remove_tree(folders.pop(pidfd))
                 last_active = time.monotonic()
         if control not in ready:
             continue
@@ -489,12 +575,15 @@ def serve(control_fd: int) -> None:
         if not fds:
             return  # The worker closed the control socket; children die with us.
         deadline = time.monotonic() + float(json.loads(message)["deadline"]) + _DEADLINE_GRACE_SECONDS
+        calls += 1
+        folder = server_folder / str(calls)
+        (folder / "tmp").mkdir(parents=True)
         pid = os.fork()
         if pid == 0:
             status = 0
             try:
                 control.close()
-                _child(fds[0], config, server_pid)
+                _child(fds[0], config, server_pid, str(folder))
             except BaseException:  # noqa: BLE001 - never return into the server loop
                 # Setup failures are framework errors; app errors are caught
                 # inside _isolated_worker and never reach this point.
@@ -505,9 +594,12 @@ def serve(control_fd: int) -> None:
                 os._exit(status)
         os.close(fds[0])
         try:
-            children[os.pidfd_open(pid)] = deadline
+            pidfd = os.pidfd_open(pid)
         except ProcessLookupError:
-            pass  # Already finished.
+            _remove_tree(folder)  # Already finished.
+        else:
+            children[pidfd] = deadline
+            folders[pidfd] = folder
         last_active = time.monotonic()
 
 
