@@ -34,14 +34,17 @@ DRIVER_SOURCE = Path(__file__).resolve().parent / "driver"
 STORE = Path("/var/lib/pytincture/microapps")
 FRONTEND = Path(pytincture.__file__).resolve().parent / "frontend"
 VERSION = "0.1.0"
-# The platform's approval record would hold this. The wheel cannot grant itself anything.
-# Every microapp is sandboxed; a system app gets named extras, including
+# The platform's approval record would hold this grant. The system app's manifest
+# declares the same access, and the manager refuses any grant beyond what an app
+# declares. Every microapp is sandboxed; a system app gets named extras, including
 # libraries the fork server preloads (confined) for its data connections.
 SYSTEM_POLICY = SandboxPolicy(read_paths=("/srv/demo-shared/reports",),
                               environment=("DEMO_SYSTEM_API_URL",), tcp_connect_ports=(8000,),
                               preload=("demo_data_driver",))
 PROFILES = {"standard": ("sandbox-probe", "sandbox_probe"),
-            "system": ("system-probe", "system_probe")}
+            "system": ("system-probe", "system_probe"),
+            # The standard app, declaring nothing, offered the system grant: refused.
+            "overgrant": ("overgrant-probe", "overgrant_probe")}
 
 config = PytinctureConfig(modules_path=str(APP_SOURCE),
                           bff_execution_mode="isolated-process" if MODE == "isolated" else "trusted-thread")
@@ -74,7 +77,8 @@ def _build_artifacts(staging, profile):
     shutil.copytree(APP_SOURCE, source)
     probe = source / "probe.py"
     probe.write_text(probe.read_text().replace('PROFILE = "standard"', f'PROFILE = "{profile}"'))
-    build_app_manifest(source, "sandbox_probe")
+    build_app_manifest(source, "sandbox_probe",
+                       sandbox=SYSTEM_POLICY if profile == "system" else None)
     backend = _wheel(staging, f"{name}_backend", {
         f"{name}_backend/apps/{path.relative_to(source).as_posix()}": path.read_text()
         for path in source.rglob("*") if path.is_file()})
@@ -106,14 +110,19 @@ async def install(request: Request, profile: str = "standard"):
     if request.client is None or request.client.host != "127.0.0.1":
         raise HTTPException(status_code=404)
     if profile not in PROFILES:
-        raise HTTPException(status_code=400, detail="profile must be standard or system")
-    policy = SYSTEM_POLICY if profile == "system" and SANDBOX else None
+        raise HTTPException(status_code=400, detail="profile must be standard, system or overgrant")
+    if profile == "overgrant" and not SANDBOX:
+        raise HTTPException(status_code=400, detail="grants need DEMO_SANDBOX=on")
+    policy = SYSTEM_POLICY if profile in {"system", "overgrant"} and SANDBOX else None
     staging = tempfile.mkdtemp(prefix="sandbox-probe-")
     try:
         backend, browser, dependencies = _build_artifacts(staging, profile)
-        release = await manager.install(PROFILES[profile][0], backend, browser,
-                                        approval_id="local-demo", sandbox_policy=policy,
-                                        dependencies=dependencies)
+        try:
+            release = await manager.install(PROFILES[profile][0], backend, browser,
+                                            approval_id="local-demo", sandbox_policy=policy,
+                                            dependencies=dependencies)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from None
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     return {"app": PROFILES[profile][0], "release": release["release"], "mode": MODE,

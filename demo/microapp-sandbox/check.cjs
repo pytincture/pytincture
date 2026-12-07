@@ -47,6 +47,19 @@ const screenshot = process.argv[2];
             if (failure) console.log(`page error: ${failure}`);
             failed ||= Boolean(failure) || rows.length === 0 || rows.some(row => !row.ok);
         }
+        const status = await page.evaluate(() => fetch("/demo/status").then(r => r.json()));
+        if (status.mode === "on") {
+            // An app that declares nothing, offered the system app's grant.
+            let refusal = "";
+            try {
+                execFileSync(engine, ["exec", "pytincture-sandbox-demo", "python", "/demo/install.py", "overgrant"]);
+            } catch (error) {
+                refusal = error.stdout.toString().trim();
+            }
+            const refused = refusal.includes('"refused": 400') && refusal.includes("is granted access it doesn't declare");
+            console.log(`\n${refused ? "as expected" : "UNEXPECTED "}  ${"a grant the app doesn't declare is refused".padEnd(48)} ${refusal || "installed"}`);
+            failed ||= !refused;
+        }
         process.exitCode = failed ? 1 : 0;
     } finally {
         await browser.close();

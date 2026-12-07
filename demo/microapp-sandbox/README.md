@@ -124,9 +124,15 @@ A permissions header sent from the browser is ignored.
 
 ## System microapps
 
-Every microapp is sandboxed. Some need more access. The platform grants it per release when it
-installs the app, from its own approval record. A wheel can't grant itself
-anything:
+Every microapp is sandboxed. Some need more access. The app declares what it
+needs in its manifest, and the platform grants it per release when it installs
+the app, from its own approval record. A wheel can't grant itself anything, and
+the manager refuses a grant beyond what the app declares:
+
+```python
+build_app_manifest(source, "sandbox_probe", sandbox=SYSTEM_POLICY)   # the declaration
+read_sandbox_request(backend)   # what reviewers see before approving
+```
 
 ```python
 from pytincture.backend.sandbox import SandboxPolicy
@@ -166,9 +172,11 @@ Policies that grant `/`, use relative paths or `..`, or name unknown settings
 are rejected. A port grant fails closed on kernels without Landlock network
 rules, rather than opening all TCP.
 
-`install.py system` installs the same probe built as a "system" app, granted
-the shared reports folder, `DEMO_SYSTEM_API_URL` and port 8000. In the
-browser, both apps get 22 of 22 checks as expected:
+`install.py system` installs the same probe built as a "system" app, which
+declares and is granted the shared reports folder, `DEMO_SYSTEM_API_URL` and
+port 8000. In the browser, both apps get 22 of 22 checks as expected.
+`install.py overgrant` offers the same grant to the standard app, which declares
+nothing, and the checker expects it to be refused with each undeclared line:
 
 | Check | standard | system |
 |---|---|---|
@@ -182,9 +190,8 @@ browser, both apps get 22 of 22 checks as expected:
 | Read the secret file or `DEMO_SECRET_TOKEN` | blocked | blocked |
 | Everything else in the table below | blocked | blocked |
 
-Open design questions: whether an app should declare the access it needs in
-its manifest (so reviewers approve a visible request), and how to grant hosts
-rather than ports. Hostnames also need DNS, which uses UDP; this spike only allows
+Open design question: how to grant hosts rather than ports (#430 Q5: an egress
+proxy, separate work). Hostnames also need DNS, which uses UDP; this spike only allows
 connecting by IP address.
 
 ## Results

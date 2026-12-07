@@ -150,7 +150,7 @@ the spike in draft PR #441.
 - Needs: S-2.
 - Done 2026-12-07: `pytest tests/test_live_microapps.py -k "by_default or names_the_opt_out"` → 2 passed. A default manager's BFF gets `PermissionError` reading `/etc/hostname`. With `landlock_abi` faked to 0, `start()` raises the D-5 text and takes no store lock, while `sandbox=False` starts. Both tests fail with the old default. Full suite: 1619 passed, 1 skipped. `scripts/smoke_optional_extra.py microapps` passed (default manager, sandboxed). `npx playwright test --config playwright.microapps.config.mjs --project chromium` → 2 passed, including the declared stream folder (D-9).
 
-### [ ] S-4: The demo declares its system access
+### [x] S-4: The demo declares its system access
 - Files: `demo/microapp-sandbox/host.py` and its system app source (the
   manifest gets `SYSTEM_POLICY` as its declaration), the demo README.
 - Check: rebuild and run the Podman demo, then `CONTAINER_ENGINE=podman` with
@@ -160,6 +160,7 @@ the spike in draft PR #441.
   `pytincture-sandbox-demo` container. Undo with `podman rm -f
   pytincture-sandbox-demo`. **Ask before running it.**
 - Needs: S-3.
+- Done 2026-12-07 (run approved by the user): `CONTAINER_ENGINE=podman demo/microapp-sandbox/run.sh on`, then `check.cjs` → exit 0 (Linux 7.3, Landlock ABI 11, rootless Podman). Standard and system each got 22 of 22 as expected; the system app now declares `SYSTEM_POLICY`. The new check passed: `install.py overgrant` was refused with 400, "Microapp overgrant-probe release 0.1.0 is granted access it doesn't declare:" followed by its read path, environment name, port and preload lines. Container removed afterwards with `podman rm -f pytincture-sandbox-demo`.
 
 ### [ ] S-5: Docs
 - Files:
@@ -200,3 +201,4 @@ the spike in draft PR #441.
 - **D-8: `read_sandbox_request` copies the wheel to a private temporary folder, checks the hash there and reads that copy,** as install does. So the file read is the one hashed. Cost if wrong: none.
 - **D-9: The two existing callers that grant a folder now declare it.** These are the mid-stream test and the browser e2e fixture's stream app (`stream_artifacts(..., sandbox=...)`). Under D-3 their grants would otherwise be refused. Cost if wrong: none.
 - **D-10: Likely failure 1 didn't happen.** With only the default flipped, all 161 tests in the microapp test files passed sandboxed. The 23 explicit `sandbox=False` constructions (D-6) are there so the tests also run without Landlock, not because any test needed to run unconfined. Cost if wrong: none.
+- **D-11: The demo's refusal check uses a third profile, `overgrant`.** It is the standard app under its own id, offered `SYSTEM_POLICY`. The host turns the manager's `ValueError` into a 400 carrying the message, and `install.py` prints it and exits 1. The checker runs it only when the demo's mode is `on`. Cost if wrong: none.
