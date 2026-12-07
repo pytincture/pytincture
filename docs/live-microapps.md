@@ -59,7 +59,10 @@ must have no `Requires-Dist` dependencies: resolve/vendor browser dependencies i
 its unique namespace at build time, or use APIs deliberately supplied by the
 platform. Never install conflicting packages over the platform's initial bundle.
 The server checks pure-Python wheel tags, bounded archive sizes, path traversal,
-symlinks, overlapping files, and the packaged backend inventory. The browser
+symlinks, overlapping files, top-level modules named like standard-library
+modules or `pytincture`, and the packaged backend inventory. With
+`sandbox=True` the worker never puts the release on its import path; only the
+confined fork server and its children can import release code. The browser
 checks runtime compatibility, total file hash/size, and existing module names
 before extracting or importing code. Hashes prove consistency with the supplied
 approved digest; they are not an approval signature.

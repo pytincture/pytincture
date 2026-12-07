@@ -49,7 +49,12 @@ folder and runs its worker with `BFF_EXECUTION_MODE=sandboxed-process`.
 
 1. The worker starts a **fork server**: a fresh `python -I` process with an
    empty environment. It never receives PyTincture's configuration, so it holds
-   no secrets. It preloads the framework and libseccomp.
+   no secrets. It preloads the framework and libseccomp, then confines itself
+   with Landlock. Only then does the release's code become importable, so a
+   release that ships a module named like a host one (`json`, `uvicorn`) can't
+   run before confinement. The worker never has the release on its import path
+   at all, and install refuses wheels with standard-library or `pytincture`
+   top-level names.
 2. For each BFF call, the fork server forks a child. Before any app code runs,
    the child closes inherited files, then applies:
    - **Landlock (files):** read-only Python, installed packages, system

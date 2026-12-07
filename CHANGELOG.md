@@ -15,6 +15,11 @@ set when a release is published.
   threads. Each call gets its own scratch folder, deleted afterwards, and
   limited by `BFF_SANDBOX_SCRATCH_MAX_BYTES` and `BFF_SANDBOX_SCRATCH_MAX_FILES`
   (#430).
+- Release code in a sandboxed live microapp is importable only inside the
+  confined fork server and its children (`BFF_SANDBOX_IMPORT_PATHS`), never in
+  the worker. Before, a release shipping a module named like a host module
+  could run it unconfined. Live microapp installs now refuse wheels whose
+  top-level modules are standard-library names or `pytincture` (#430).
 - Support Python 3.15 alongside 3.13 and 3.14, and run the unit tests on it
   in CI. The browser runtime stays on Pyodide's Python 3.13 (#431).
 - Send an expired browser session to the application login page when the page

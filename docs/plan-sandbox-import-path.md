@@ -108,13 +108,14 @@ None.
 - Needs: nothing.
 - Done 2026-12-07: `pytest tests/test_live_microapps.py -k "top_level or bundled"` → 5 passed: `json.py`, `logging/`, `pytincture/` and `asyncio.pyc` are refused with no catalog change and no `site` folder left; a bundled `requests/` installs and its BFF answers; a `.pth` file's code never runs (likely failure 3). With the check turned off, the 4 refusal tests fail. Full suite: 1598 passed, 1 skipped.
 
-### [ ] S-4: Docs and the draft PR
+### [x] S-4: Docs and the draft PR
 - Files: `demo/microapp-sandbox/README.md` (add to the list of what's confined: release
   code never runs in the worker or the unconfined fork server), `docs/live-microapps.md`,
   `CHANGELOG.md`, PR #441's description.
 - Check: docs and contract tests pass. The Podman demo is optional here. If run, ask first;
   expect 22 of 22 for both apps.
 - Needs: S-1, S-2, S-3.
+- Done 2026-12-07: docs, configuration and contract tests → 346 passed, 1 skipped. The demo README, `live-microapps.md`, `CHANGELOG.md` and PR #441's description describe the change. The Podman demo wasn't rerun.
 
 ## Likely failures
 1. Worker-side code in sandboxed mode that does import release modules (a widgetset,
@@ -132,8 +133,7 @@ None.
 
 ## Not doing
 - Removing the platform session secret from the worker. That needs the host to assert the
-  user, which changes how live microapps authenticate on `main`. It's drafted as a
-  separate issue for Stephen.
+  user, which changes how live microapps authenticate on `main`. It's #443.
 - Changing `trusted-thread` or `isolated-process` workers' import paths.
 - Refusing wheels that bundle copies of host packages.
 
