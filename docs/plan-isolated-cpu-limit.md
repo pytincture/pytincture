@@ -97,7 +97,7 @@ None.
 - Needs: S-1.
 - Done 2026-12-07: `pytest tests/test_bff_limits.py tests/test_limit_diagnostics.py` → 103 passed. Running out of CPU gives 504 with `X-Pytincture-Limit: BFF_ISOLATED_CPU_SECONDS` and value `1`. A child that calls `os._exit(3)` is still the generic failure. In the test the kill arrived mid-reply (`EOFError`), so likely failure 4 is exercised. On the S-1 code the 504 test fails. Full suite: 1535 passed, 1 skipped.
 
-### [ ] S-3: Docs
+### [x] S-3: Docs
 - Files: `docs/configuration.md` (a table row for `isolated_cpu_seconds`, and the
   "Ceilings apply to each call" paragraph says to declare it instead of raising the
   global value), `docs/bff-guide.md`, `docs/public-api.md` if it lists names,
@@ -105,6 +105,7 @@ None.
 - Check: docs, configuration and contract tests pass.
 - Needs: S-2. If #442 has merged by then, replace its notes; if not, update #442
   to match, so the two don't contradict each other.
+- Done 2026-12-07: `docs/configuration.md` (a table row, and the ceilings paragraph says to declare `isolated_cpu_seconds`, that a container's hard limit wins, and what the 504 looks like), `docs/bff-guide.md` and `CHANGELOG.md`. `docs/public-api.md` lists no names, so it's unchanged. Docs, configuration and contract tests → 346 passed, 1 skipped. #442 was open, so its "raise `BFF_ISOLATED_CPU_SECONDS`" notes were taken out (`44007fd`, `bb1ea9b`), and its #437 rebuild note moved next to the proxy description so the two PRs don't edit the same lines.
 
 ## Likely failures
 1. CPU-burning tests are slow or flaky on shared CI runners → the burn loop
