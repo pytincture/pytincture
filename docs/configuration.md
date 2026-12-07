@@ -555,10 +555,7 @@ start. This checks declarations; it does not sandbox microapp code.
 
 Ceilings apply to each call. With the default 32 concurrent calls per worker,
 200 MiB results can need more than 6 GiB, so size workers before raising them. In
-isolated mode a longer call timeout does not extend `BFF_ISOLATED_CPU_SECONDS`
-(30 seconds by default). A CPU-bound call is stopped when it reaches that limit,
-even before its declared timeout, so raise `BFF_ISOLATED_CPU_SECONDS` along with
-any timeout ceiling you raise (#436).
+isolated mode a longer call timeout does not extend `BFF_ISOLATED_CPU_SECONDS`.
 
 ### Browser waits
 
