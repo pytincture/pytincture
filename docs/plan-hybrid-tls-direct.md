@@ -143,7 +143,7 @@ None.
 - Needs: S-1.
 - Done 2026-12-07: `pytest tests/test_tls.py` on 3.15.2 / OpenSSL 4.0.3 → 19 passed, 1 skipped (the 3.13 path). On 3.13.15 → 15 passed, 5 skipped (the 3.15 tests). The real servers behave as listed: `prefer` gives `X25519MLKEM768` to the classic-first client and `x25519` to the classic-only one; `require` refuses the classic-only and TLS 1.2 clients; `options & 0x400 == 0`, even when set beforehand. A faked classic-first policy fails with the D-5 message. Against the S-1 placeholder, 4 of the 5 3.15 tests fail; the `prefer` server test passes on both, because OpenSSL's default already picks the hybrid group (D-3). Full suite: 1546 passed, 6 skipped on 3.13; 1550 passed, 2 skipped on 3.15. A real `launch_service` with `require` on 3.15: `openssl s_client -groups X25519MLKEM768` negotiates it over TLSv1.3, and `-groups x25519` and `-tls1_2` are refused (0 bytes read, `Cipher is (NONE)`).
 
-### [ ] S-3: Contracts and docs
+### [x] S-3: Contracts and docs
 - Files:
   - `contracts/public-api-v1.json` (`"pytincture.tls": ["uvicorn_tls_options"]`);
   - `docs/public-api.md`;
@@ -157,6 +157,7 @@ None.
 - Check: docs, configuration and contract tests pass (the public API contract
   test included).
 - Needs: S-2.
+- Done 2026-12-07: `contracts/public-api-v1.json` gets `pytincture.tls`; `docs/public-api.md` documents the helper with a `uvicorn.run` example. `docs/production-deployment.md` gets a new section (a modes table, the startup errors, the `openssl s_client` checks as run in S-2, and the D-11 guard), plus a line under "Reverse proxy" pointing to #433. The `docs/configuration.md` row landed in S-1. Also `CHANGELOG.md`. Docs, configuration and contract tests → 346 passed, 1 skipped.
 
 ## Likely failures
 1. `main()` runs in a child process, and Python 3.14+ defaults to `forkserver` on
