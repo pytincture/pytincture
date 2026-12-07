@@ -7,14 +7,21 @@ import sys
 
 def run():
     payload = json.loads(sys.stdin.read())
-    sys.path.insert(0, payload["site"])
+    sandboxed = payload.get("sandboxed", False)
+    if not sandboxed:
+        # Release code runs in this process, so it imports from the release.
+        sys.path.insert(0, payload["site"])
+    # Sandboxed: the release is never importable here. Only the confined fork
+    # server adds it (BFF_SANDBOX_IMPORT_PATHS), so a release module named like
+    # a host module can't run in this process, which holds the configuration.
     from pytincture.configuration import PytinctureConfig
     from pytincture.packaged_apps import create_packaged_app
     import uvicorn
 
     config = PytinctureConfig.from_env(payload["config"])
     app = create_packaged_app(payload["distribution"], config,
-                              expected_version=payload["version"])
+                              expected_version=payload["version"],
+                              path=[payload["site"]] if sandboxed else None)
     token = payload["token"].encode()
 
     async def private(scope, receive, send):

@@ -449,3 +449,45 @@ def test_a_browser_leaving_mid_stream_stops_the_sandboxed_child(tmp_path):
         finally:
             await manager.close()
     asyncio.run(exercise())
+
+
+@pytest.mark.skipif(not _landlock_abi(), reason="sandboxed microapps need Linux with Landlock")
+def test_a_sandboxed_worker_never_imports_release_code(tmp_path):
+    """A release module named like a host module must not run in the worker."""
+    marker = tmp_path / "escaped"
+    root = tmp_path / "source"
+    root.mkdir()
+    (root / "orders.py").write_text("from services import Data\n")
+    (root / "services.py").write_text(
+        "from pytincture.dataclass import backend_for_frontend\n"
+        "@backend_for_frontend\nclass Data:\n"
+        "    def __init__(self, _user): pass\n"
+        "    def read(self):\n"
+        "        import orders_helpers\n"
+        "        return orders_helpers.VALUE\n")
+    build_app_manifest(root, "orders")
+    files = {"demo_backend/apps/" + p.name: p.read_text() for p in root.iterdir()}
+    # Imported by the worker right after it starts, if the release is on its path.
+    files["uvicorn/__init__.py"] = f"open({str(marker)!r}, 'a').write('uvicorn')\n"
+    # A top-level package of the release that its BFF code does need.
+    files["orders_helpers/__init__.py"] = "VALUE = 'from the release'\n"
+    backend = wheel(tmp_path, "demo_backend", "0.1.0", files)
+    ui = wheel(tmp_path, "demo_browser", "0.1.0", {"demo_live_ui/__init__.py": "async def mount(context): pass\n"})
+
+    async def exercise():
+        manager = LiveMicroappManager(tmp_path / "store", PytinctureConfig(), sandbox=True)
+        host = create_microapp_host(create_app(), manager, authorize=lambda scope, app: True)
+        await manager.start()
+        try:
+            release = await manager.install("orders", backend, BrowserArtifact(ui, "demo_live_ui:mount"),
+                                            approval_id="review-1")
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=host),
+                                         base_url="http://127.0.0.1") as client:
+                response = await client.post(release["bff_base"] + "/classcall/services.py/Data/read",
+                                             json={"args": [], "kwargs": {}})
+                assert response.status_code == 200, response.text
+                assert response.json() == "from the release"
+        finally:
+            await manager.close()
+    asyncio.run(exercise())
+    assert not marker.exists()

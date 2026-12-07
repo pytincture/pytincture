@@ -13,6 +13,7 @@ from pathlib import Path, PurePosixPath
 import re
 
 from packaging.specifiers import SpecifierSet
+from packaging.utils import canonicalize_name
 
 from .backend.safe_paths import validate_application_name
 
@@ -80,13 +81,22 @@ class PackagedApplication:
     bff_manifest: Path | None
 
 
-def load_packaged_app(distribution, *, expected_version=None):
+def load_packaged_app(distribution, *, expected_version=None, path=None):
     """Verify one explicitly selected installed distribution without importing it.
 
     The deployment must authenticate/approve the wheel itself. Inventory hashes
     detect incomplete or changed files; they are not publisher signatures.
+    With ``path``, the distribution is looked up only in those folders, which
+    need not be on ``sys.path``.
     """
-    return _load_distribution(metadata.distribution(distribution), expected_version=expected_version)
+    if path is None:
+        return _load_distribution(metadata.distribution(distribution), expected_version=expected_version)
+    wanted = canonicalize_name(distribution)
+    found = [dist for dist in metadata.distributions(path=list(path))
+             if canonicalize_name(dist.metadata["Name"]) == wanted]
+    if len(found) != 1:
+        raise ValueError(f"Expected exactly one installed {distribution} distribution, found {len(found)}")
+    return _load_distribution(found[0], expected_version=expected_version)
 
 
 def _load_distribution(dist, *, expected_version=None):
@@ -141,7 +151,7 @@ def _load_distribution(dist, *, expected_version=None):
                                _file(root, bff) if bff else None)
 
 
-def create_packaged_app(distribution, config=None, *, expected_version=None):
+def create_packaged_app(distribution, config=None, *, expected_version=None, path=None):
     """Create the normal FastAPI service using a verified installed app root.
 
     All authentication, host, storage and delivery settings remain deployment
@@ -150,7 +160,7 @@ def create_packaged_app(distribution, config=None, *, expected_version=None):
     from .configuration import PytinctureConfig
     from .factory import create_app
 
-    packaged = load_packaged_app(distribution, expected_version=expected_version)
+    packaged = load_packaged_app(distribution, expected_version=expected_version, path=path)
     if config is None:
         config = PytinctureConfig.from_env()
     elif not isinstance(config, PytinctureConfig):

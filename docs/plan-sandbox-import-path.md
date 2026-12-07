@@ -79,7 +79,7 @@ None.
 - Needs: nothing.
 - Done 2026-12-07: `pytest tests/test_sandbox.py -k "release_code or import_paths"` → 5 passed. The same release folder put on the worker's path as today (no `import_paths`): its `asyncio` and `tempfile` ran in the fork server before Landlock (marker written twice, once per retry), and the call failed. Full suite: 1592 passed, 1 skipped. Microapp e2e: 2 passed.
 
-### [ ] S-2: The sandboxed worker never puts the release on its import path
+### [x] S-2: The sandboxed worker never puts the release on its import path
 - Files: `pytincture/microapps/worker.py`, `pytincture/microapps/manager.py`,
   `pytincture/packaged_apps.py`, `tests/test_live_microapps.py`.
 - Interfaces: `load_packaged_app(distribution, *, expected_version=None, path=None)` and
@@ -95,6 +95,7 @@ None.
   fails before the change. Non-sandboxed managers still import release modules as before
   (existing tests).
 - Needs: S-1.
+- Done 2026-12-07: `pytest tests/test_live_microapps.py -k never_imports` → 1 passed. The BFF imports a top-level package of the release, so the release still reaches the children. With the worker change stashed, the worker ran the release's `uvicorn` and exited at startup. Full suite: 1593 passed, 1 skipped. Microapp e2e: 2 passed; its sandboxed test loads the page in real Pyodide, which covers likely failure 1.
 
 ### [ ] S-3: Install refuses standard-library and `pytincture` top-level names
 - Files: `pytincture/microapps/manager.py` (`_verify_dependencies` or a new

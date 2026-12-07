@@ -317,6 +317,7 @@ class LiveMicroappManager:
             scratch.mkdir(mode=0o700, exist_ok=True)
             worker_config.update(BFF_EXECUTION_MODE="sandboxed-process",
                                  BFF_SANDBOX_SCRATCH_PATH=str(scratch),
+                                 BFF_SANDBOX_IMPORT_PATHS=json.dumps([str(directory / "site")]),
                                  BFF_SANDBOX_POLICY=json.dumps(release.get("sandbox_policy") or {}))
         process = None
         try:
@@ -326,7 +327,7 @@ class LiveMicroappManager:
                 pass_fds=(listener.fileno(),))
             payload = {"site": str(directory / "site"), "config": worker_config,
                        "distribution": release["distribution"], "version": release["version"],
-                       "token": token, "socket": listener.fileno()}
+                       "token": token, "socket": listener.fileno(), "sandboxed": self.sandbox}
             process.stdin.write(json.dumps(payload).encode())
             await process.stdin.drain()
             process.stdin.close()
