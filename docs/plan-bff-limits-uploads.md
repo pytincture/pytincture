@@ -147,13 +147,14 @@ None.
 - Needs: S-1, because the same violation code covers the new limits.
 - Done 2026-12-07: `pytest tests/test_bff_limits.py -k "microapps or restarted"` → 3 passed. An install over the limit raises `ValueError` with the D-7 message, and no worker log exists. A restart with a lowered host limit fails `start()` with the same message. The existing install test changed from "worker exited" to that message, and 2 of the 3 tests fail without the change. Full suite: 1541 passed, 1 skipped.
 
-### [ ] S-4: Docs
+### [x] S-4: Docs
 - Files: `docs/configuration.md` (two table rows, the order for raised uploads,
   D-4 to D-6), `docs/contracts/bff-v1.md` ("Per-method limits": request bodies
   are no longer always buffered under the global limit), `docs/bff-guide.md`,
   `docs/live-microapps.md` (D-7), `CHANGELOG.md`.
 - Check: docs, configuration and contract tests pass.
 - Needs: S-2, S-3.
+- Done 2026-12-07: `docs/configuration.md` gets two table rows, a new "Uploads" section (the order, D-4 to D-6, and the replay proof) and the manager error with an example. Also updated: `docs/contracts/bff-v1.md`, `docs/bff-guide.md` and `CHANGELOG.md`. `docs/live-microapps.md` has no limits section; the microapp limits text lives in `configuration.md`, so the D-7 error is documented there. Docs, configuration and contract tests → 346 passed, 1 skipped.
 
 ## Likely failures
 1. A check that quietly depends on the buffered body (`request._body`, a

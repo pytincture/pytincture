@@ -530,6 +530,8 @@ effect.
 | --- | --- |
 | `request_max_depth` | `BFF_REQUEST_MAX_DEPTH` |
 | `request_max_items` | `BFF_REQUEST_MAX_ITEMS` |
+| `request_max_bytes` | `BFF_REQUEST_MAX_BYTES` |
+| `request_ingress_timeout_seconds` | `BFF_REQUEST_INGRESS_TIMEOUT_SECONDS` |
 | `result_max_bytes` | `BFF_RESULT_MAX_BYTES` |
 | `result_max_depth` | `BFF_RESULT_MAX_DEPTH` |
 | `result_max_items` | `BFF_RESULT_MAX_ITEMS` |
@@ -540,8 +542,27 @@ effect.
 | `stream_idle_timeout_seconds` | `BFF_STREAM_IDLE_TIMEOUT_SECONDS` |
 | `stream_write_timeout_seconds` | `BFF_STREAM_WRITE_TIMEOUT_SECONDS` |
 
-Depth ceilings cannot be configured above 128. Request bytes, upload timeouts,
-concurrency and queues stay global.
+Depth ceilings cannot be configured above 128, and a `request_max_bytes`
+ceiling cannot exceed `MAX_REQUEST_BODY_BYTES`, which still applies to every
+request. Upload concurrency and queues, and concurrency and queues in general, stay global.
+
+### Uploads
+
+A method that lowers `request_max_bytes` or `request_ingress_timeout_seconds`
+has the lower limit applied while its body is read. A method that *raises*
+either one is checked first: sign-in, application, CSRF, the replay token,
+`@bff_policy` and the policy hook all run before any of its body is read, while
+the caller holds an upload slot. Then the body is read under the method's limits,
+and the call takes an execution slot. Callers who fail a check never send the
+larger body. The checks must finish within `BFF_CALL_TIMEOUT_SECONDS`, and the
+call's own timeout starts when it gets its execution slot, as for any call.
+
+- A policy hook can't read the body of such a method: `request.body()` raises
+  `RuntimeError`. Hooks that need the arguments can't be used with raised uploads.
+- A public method (no sign-in) may raise them too, and then accepts that size
+  from anyone. The declaration and the ceiling are both explicit opt-ins.
+- A replay proof is used up by the checks, even if the upload then fails.
+- Methods that don't raise an upload limit keep the usual order: body first.
 
 Startup fails and lists every declaration above its ceiling. If source changes
 while running, a file with such a declaration is rejected with
@@ -551,7 +572,11 @@ corrected and the registry is rescanned.
 for live microapp workers, so a microapp release that raises a limit does not
 become ready. Lowering a host limit below an installed release's declaration
 stops that release's worker from starting, which also fails the manager's next
-start. This checks declarations; it does not sandbox microapp code.
+start. The manager checks a release's declarations before starting its worker,
+at install and at start, and its error names each one, for example
+`Microapp orders release 0.1.0 declares limits above this host's:` followed by
+`services.py:Data.read: call_timeout_seconds=60.0 exceeds 30.0 (BFF_CALL_TIMEOUT_SECONDS)`.
+This checks declarations; it does not sandbox microapp code.
 
 Ceilings apply to each call. With the default 32 concurrent calls per worker,
 200 MiB results can need more than 6 GiB, so size workers before raising them. In
