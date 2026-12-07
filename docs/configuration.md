@@ -356,7 +356,7 @@ The contract test checks every row in this table against the dataclass model.
 | `bff_result_max_bytes` | `BFF_RESULT_MAX_BYTES` | Maximum serialized bytes in one ordinary BFF result. |
 | `bff_result_max_depth` | `BFF_RESULT_MAX_DEPTH` | Maximum ordinary BFF result nesting depth. |
 | `bff_result_max_items` | `BFF_RESULT_MAX_ITEMS` | Maximum aggregate ordinary BFF result items. |
-| `bff_limit_ceilings` | `BFF_LIMIT_CEILINGS` | JSON object of maximum values @bff_limits may declare. Unset entries use the global value, so raising a limit is opt-in; a ceiling is never below the global value. |
+| `bff_limit_ceilings` | `BFF_LIMIT_CEILINGS` | Optional JSON object of maximum values @bff_limits may declare. Unset entries have no cap (depth stays at most 128); a ceiling is never below the global value. |
 | `bff_limits_lower_only` | `BFF_LIMITS_LOWER_ONLY` | Allow @bff_limits only to lower global limits. Always enabled for live microapp workers. |
 | `bff_execution_mode` | `BFF_EXECUTION_MODE` | BFF execution mode: trusted-thread or isolated-process. |
 | `bff_cache_revalidation` | `BFF_CACHE_REVALIDATION` | Revalidate cached BFF registry and application-graph freshness before reuse (default true). Disable only for immutable code; restart after changes. Execution source verification and request/result protections remain enabled. |
@@ -519,14 +519,16 @@ above. Values are literals: sizes are integers or strings with `B`, `KiB`,
 `MiB` or `GiB`. Expressions such as `200 * 1024 * 1024` are rejected because
 declarations are read without importing application code.
 
-A declaration can always lower a limit. Raising one is a deployment opt-in: each
-limit's ceiling is its current global value unless `BFF_LIMIT_CEILINGS` sets a
-higher one, for example
-`{"result_max_bytes": "500MiB", "call_timeout_seconds": 300}`. Entries left out
-keep the global value as their ceiling. A ceiling below the global value has no
-effect.
+A declaration can lower a limit or raise it above the global value. Keep the
+global values low and raise them only on the methods that need more, for example
+`@bff_limits(result_max_items=2_000_000)` with `BFF_RESULT_MAX_ITEMS=1000000`.
 
-| Declared limit | Global setting and default ceiling |
+`BFF_LIMIT_CEILINGS` is a separate, optional cap on how far declarations may
+go, for example `{"result_max_bytes": "500MiB", "call_timeout_seconds": 300}`.
+Limits left out of it have no cap, apart from depth, which cannot be declared
+above 128. A ceiling below the global value has no effect.
+
+| Declared limit | Global setting |
 | --- | --- |
 | `request_max_depth` | `BFF_REQUEST_MAX_DEPTH` |
 | `request_max_items` | `BFF_REQUEST_MAX_ITEMS` |
@@ -540,20 +542,21 @@ effect.
 | `stream_idle_timeout_seconds` | `BFF_STREAM_IDLE_TIMEOUT_SECONDS` |
 | `stream_write_timeout_seconds` | `BFF_STREAM_WRITE_TIMEOUT_SECONDS` |
 
-Depth ceilings cannot be configured above 128. Request bytes, upload timeouts,
+Depth limits and ceilings cannot go above 128. Request bytes, upload timeouts,
 concurrency and queues stay global.
 
 Startup fails and lists every declaration above its ceiling. If source changes
 while running, a file with such a declaration is rejected with
 `limit_exceeds_ceiling`. Like other rejected BFF source, it returns after it is
 corrected and the registry is rescanned.
-`BFF_LIMITS_LOWER_ONLY=true` ignores configured ceilings. It is always on
+`BFF_LIMITS_LOWER_ONLY=true` turns raising off: declarations may only lower
+limits, and configured ceilings are ignored. It is always on
 for live microapp workers, so a microapp release that raises a limit does not
 become ready. Lowering a host limit below an installed release's declaration
 stops that release's worker from starting, which also fails the manager's next
 start. This checks declarations; it does not sandbox microapp code.
 
-Ceilings apply to each call. With the default 32 concurrent calls per worker,
+Limits apply to each call. With the default 32 concurrent calls per worker,
 200 MiB results can need more than 6 GiB, so size workers before raising them. In
 isolated mode a longer call timeout does not extend `BFF_ISOLATED_CPU_SECONDS`.
 

@@ -14,8 +14,9 @@ set when a release is published.
   browser capsule expired after the idle lifetime even while the session was
   still being extended by activity (#425).
 - Add `@bff_limits` to override BFF result, request-shape, call-timeout and
-  stream limits per class or method. Methods can lower limits; raising one
-  requires a `BFF_LIMIT_CEILINGS` entry. Live microapps can only lower limits
+  stream limits per class or method. Methods can lower or raise limits;
+  `BFF_LIMIT_CEILINGS` optionally caps how far a declaration may raise one.
+  Live microapps can only lower limits
   (#428).
 - Let generated Pyodide, compiled and MicroPython clients wait longer than 35
   seconds when the server timeout is longer. Pages supply the deployment's

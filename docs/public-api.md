@@ -57,7 +57,7 @@ Import these decorators from `pytincture.dataclass`:
   hook is required at startup; standard audience/provider/issuer/tenant/role/
   operation predicates are enforced before the hook.
 - `@bff_limits(**limits)` overrides global BFF limits for a method, or a class by
-  default, within the deployment's ceilings. See
+  default, up to any configured ceilings. See
   [per-method BFF limits](configuration.md#per-method-bff-limits).
 - `@bff_stream(raw=False, media_type="text/event-stream")` marks a method as
   streaming. Non-raw values use newline-delimited JSON framing.

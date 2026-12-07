@@ -63,7 +63,7 @@ def parse_limits(values: Mapping[str, Any], *, owner: str = "bff_limits") -> dic
 
 
 def parse_limit_ceilings(value: str | Mapping[str, Any] | None) -> dict[str, int | float]:
-    """Return the ceilings the operator configured; the rest stay at the global value."""
+    """Return the ceilings the operator configured; unset limits have none."""
     if isinstance(value, str):
         try:
             value = json.loads(value) if value.strip() else {}
@@ -121,9 +121,15 @@ class LimitPolicy:
         current = self._global_value(LIMITS[name].setting)
         if self.lower_only:
             return current
-        # Raising a limit is an operator opt-in, and a ceiling never invalidates
-        # the deployment's own global value.
-        return max(current, self._ceilings.get(name, current))
+        if name in self._ceilings:
+            # An operator ceiling caps declarations, and never invalidates the
+            # deployment's own global value.
+            return max(current, self._ceilings[name])
+        if name.endswith("_max_depth"):
+            # Depth checks recurse, so the fixed cap still applies.
+            return max(current, _MAX_DEPTH_CEILING)
+        # Without a ceiling, a declaration may raise the global value freely.
+        return math.inf
 
     def violations(self, operation: Mapping[str, Any]) -> list[str]:
         """Describe each declared limit above its ceiling."""

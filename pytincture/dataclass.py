@@ -442,7 +442,7 @@ def bff_limits(**limits):
 
     Method values take priority over class values, which take priority over the
     service settings. Values must be literals: sizes are integers or strings
-    such as ``"200MiB"``. The deployment's ceilings bound every value.
+    such as ``"200MiB"``. Configured ``BFF_LIMIT_CEILINGS`` bound raised values.
 
     The static manifest is authoritative, so nothing is attached to the target.
     """

@@ -23,7 +23,6 @@ from pytincture.dataclass import bff_limits, generate_stub_classes, get_bff_mani
 from pytincture.microapps.browser_wheel import _BRIDGE
 
 MIB = 1024 * 1024
-# Raising a limit is opt-in, so tests that raise one set ceilings explicitly.
 HIGH = {
     "request_max_depth": 64, "request_max_items": 1000, "result_max_bytes": "1MiB",
     "result_max_depth": 64, "call_timeout_seconds": 60, "stream_max_items": 1000,
@@ -157,15 +156,25 @@ def test_invalid_ceilings_fail_configuration(value):
         PytinctureConfig(bff_limit_ceilings=value)
 
 
-def test_missing_ceilings_follow_the_current_global_value():
-    values = {limit.setting: 10 for limit in LIMITS.values()}
-    policy = LimitPolicy(values.__getitem__, {"result_max_bytes": 40})
-    assert policy.violations({"limits": {"result_max_bytes": 40}}) == []
+def test_without_a_ceiling_a_declaration_may_raise_the_global_value():
+    values = {limit.setting: 200 for limit in LIMITS.values()}
+    policy = LimitPolicy(values.__getitem__, {"result_max_bytes": 400})
+    assert policy.violations({"limits": {"result_max_items": 202}}) == []
+    assert policy.resolve({"limits": {"result_max_items": 202}}).result_max_items == 202
     for name in LIMITS.keys() - {"result_max_bytes"}:
-        assert policy.violations({"limits": {name: 10}}) == []
-        assert len(policy.violations({"limits": {name: 11}})) == 1, name
-    values["BFF_RESULT_MAX_ITEMS"] = 11
-    assert policy.violations({"limits": {"result_max_items": 11}}) == []
+        if name.endswith("_max_depth"):
+            continue
+        assert policy.violations({"limits": {name: 10**9}}) == [], name
+    # Only the configured ceiling caps its own limit.
+    assert len(policy.violations({"limits": {"result_max_bytes": 401}})) == 1
+
+
+def test_depth_stays_capped_without_a_ceiling():
+    values = {limit.setting: 32 for limit in LIMITS.values()}
+    policy = LimitPolicy(values.__getitem__, {})
+    for name in ("request_max_depth", "result_max_depth"):
+        assert policy.violations({"limits": {name: 128}}) == []
+        assert len(policy.violations({"limits": {name: 129}})) == 1
 
 
 def test_policy_bounds():
@@ -185,6 +194,9 @@ def test_policy_bounds():
     lower = LimitPolicy(values.__getitem__, ceilings, lower_only=True)
     assert lower.violations({"limits": {"call_timeout_seconds": 10}}) == []
     assert len(lower.violations({"limits": {"call_timeout_seconds": 11}})) == 1
+    # Lower-only also holds for limits without a ceiling.
+    bare = LimitPolicy(values.__getitem__, {}, lower_only=True)
+    assert len(bare.violations({"limits": {"result_max_items": 101}})) == 1
 
 
 OVER = """
@@ -195,16 +207,24 @@ OVER = """
         def big(self): return 1
         def ok(self): return 1
 """
+# Ceilings just below OVER's declarations.
+LOW = {"result_max_bytes": "200MiB", "call_timeout_seconds": 120}
 
 
 def test_startup_lists_every_violation(tmp_path):
     write(tmp_path, OVER)
     with pytest.raises(RuntimeError) as caught:
-        with client(tmp_path):
+        with client(tmp_path, bff_limit_ceilings=LOW):
             pass
     message = str(caught.value)
-    assert "demo.py:Demo.big: result_max_bytes=210763776 exceeds 52428800" in message
-    assert "demo.py:Demo.big: call_timeout_seconds=121.0 exceeds 30" in message
+    assert "demo.py:Demo.big: result_max_bytes=210763776 exceeds 209715200" in message
+    assert "demo.py:Demo.big: call_timeout_seconds=121.0 exceeds 120" in message
+
+
+def test_declarations_raise_global_values_without_ceilings(tmp_path):
+    write(tmp_path, OVER)
+    with client(tmp_path) as http:
+        assert call(http, "big").json() == 1
 
 
 def test_operator_ceiling_allows_the_same_declaration(tmp_path):
@@ -214,10 +234,10 @@ def test_operator_ceiling_allows_the_same_declaration(tmp_path):
         assert call(http, "big").json() == 1
 
 
-def test_one_configured_ceiling_does_not_opt_in_to_others(tmp_path):
+def test_a_ceiling_caps_only_its_own_limit(tmp_path):
     write(tmp_path, OVER)
     with pytest.raises(RuntimeError) as caught:
-        with client(tmp_path, bff_limit_ceilings={"result_max_bytes": "1GiB"}):
+        with client(tmp_path, bff_limit_ceilings={"call_timeout_seconds": 60}):
             pass
     assert "call_timeout_seconds" in str(caught.value)
     assert "result_max_bytes" not in str(caught.value)
@@ -262,9 +282,9 @@ def test_reload_rejects_only_the_offending_file_until_fixed(tmp_path):
             f"/demo/classcall/{name.lower()}.py/{name}/call", json={"args": [], "kwargs": {}}
         ).status_code
 
-    with client(tmp_path) as http:
+    with client(tmp_path, bff_limit_ceilings={"result_max_items": 2_000_000}) as http:
         assert (status(http, "One"), status(http, "Two")) == (200, 200)
-        write(tmp_path, body.format(name="One", items=1_000_001), "one.py")
+        write(tmp_path, body.format(name="One", items=2_000_001), "one.py")
         assert (status(http, "One"), status(http, "Two")) == (404, 200)
         backend = http.app.state.pytincture_backend
         assert backend.BFF_REGISTRY_FAILURES == {"one.py": LIMIT_EXCEEDS_CEILING}
@@ -285,7 +305,7 @@ def test_prebuilt_manifest_round_trips_limits_and_still_checks_ceilings(tmp_path
         "result_max_bytes": 201 * MIB, "call_timeout_seconds": 121.0,
     }
     with pytest.raises(RuntimeError, match="exceed the deployment ceilings"):
-        with client(root, bff_prebuilt_manifest=str(target)):
+        with client(root, bff_prebuilt_manifest=str(target), bff_limit_ceilings=LOW):
             pass
 
 
