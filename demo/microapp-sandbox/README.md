@@ -163,7 +163,7 @@ rules, rather than opening all TCP.
 
 `install.py system` installs the same probe built as a "system" app, granted
 the shared reports folder, `DEMO_SYSTEM_API_URL` and port 8000. In the
-browser, both apps get 19 of 19 checks as expected:
+browser, both apps get 22 of 22 checks as expected:
 
 | Check | standard | system |
 |---|---|---|
@@ -186,6 +186,9 @@ connecting by IP address.
 
 Standard microapp, Linux 7.3 (Landlock ABI 11), rootless Podman 5, x86_64.
 These are the original 13 checks; the 4 network and grant checks are above.
+The 3 process and scratch checks were added later and run only with the
+sandbox on: starting another process (fork) is blocked, starting a thread is
+allowed, and writing one file larger than the scratch limit is blocked.
 
 | Check | off | on |
 |---|---|---|

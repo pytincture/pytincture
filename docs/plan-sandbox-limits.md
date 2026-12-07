@@ -130,7 +130,7 @@ None block building.
 - Needs: S-2
 - Done 2026-12-07: `pytest tests/test_sandbox.py` → 14 passed, 3 runs in a row. Covered: a 2 MiB write gets EFBIG while 100 KiB is fine; 4 × 512 KiB and 60 empty files each stopped in under 2.5 s (the BFF would have lingered 3 s), with one log line naming the right setting, the folder deleted and the next call fine; a stream cut off after 3 to 19 items with `failed` set; bad limit values refused. Walking 10,000 files took 22.8 ms. Full suite: 1587 passed, 1 skipped (`docs/configuration.md` rows match the settings). Microapp e2e: 2 passed.
 
-### [ ] S-4: Docs, demo and the draft PR
+### [x] S-4: Docs, demo and the draft PR
 - Files:
   - `demo/microapp-sandbox/README.md`: "Limits and open questions" drops "Process count" and "Shared scratch", and describes what's left: thread count bounded by memory, polling overshoot, and granted paths not counted.
   - `demo/microapp-sandbox/app/probe.py`: a scratch-limit check.
@@ -141,6 +141,7 @@ None block building.
   - **The Podman demo:** `demo/microapp-sandbox/run.sh on`, then `install.py` and `install.py system`, then `check.cjs`. Every row is OK for both apps (19 or 20 rows, up from 17). Then `run.sh off`. This starts a local container, so I'll ask before running it.
   - The PR description lists the new behaviour.
 - Needs: S-3
+- Done 2026-12-07: Podman demo (Linux 7.3, Landlock ABI 11): both apps 22 of 22 checks as expected, including fork blocked, thread allowed and the oversized file blocked. Each call ran in its own `scratch/calls/<server>-<hex>/1` folder. The rows grew to 22, not 19 or 20, because the probe already had 19. `run.sh off` restarts the demo with the sandbox off rather than stopping it, so the container was removed with `podman rm -f`. PR #441's description lists the new behaviour.
 
 ## Likely failures
 
