@@ -68,7 +68,12 @@ class Data:
                     print(method, response.status_code, response.text)
                     assert response.status_code == status, response.text
                     assert response.headers.get("x-pytincture-limit") == limit
-                    assert response.headers.get("x-pytincture-limit-value") == value
+                    reported_value = response.headers.get("x-pytincture-limit-value")
+                    if value is None:
+                        assert reported_value is None
+                    else:
+                        assert reported_value is not None
+                        assert float(reported_value) == float(value)
                     if method == "read":
                         assert response.json() == "done"
         finally:
