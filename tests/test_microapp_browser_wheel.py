@@ -80,7 +80,7 @@ def test_generated_proxy_reaches_its_real_versioned_bff_and_omits_sensitive_defa
     monkeypatch.syspath_prepend(str(imported))
 
     async def exercise():
-        manager = LiveMicroappManager(tmp_path / 'runtime', PytinctureConfig())
+        manager = LiveMicroappManager(tmp_path / 'runtime', PytinctureConfig(), sandbox=False)
         await manager.start()
         try:
             release = await manager.install('orders', backend, browser, approval_id='review-generated-wheel')
@@ -222,7 +222,7 @@ def test_generated_proxies_stream_through_the_bridge(tmp_path, monkeypatch):
             await self.response.aclose()
 
     async def exercise():
-        manager = LiveMicroappManager(tmp_path / 'runtime', PytinctureConfig())
+        manager = LiveMicroappManager(tmp_path / 'runtime', PytinctureConfig(), sandbox=False)
         await manager.start()
         try:
             release = await manager.install('orders', backend, browser, approval_id='review-stream')

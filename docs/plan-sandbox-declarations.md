@@ -135,7 +135,7 @@ the spike in draft PR #441.
 - Needs: S-1.
 - Done 2026-12-07: `pytest tests/test_live_microapps.py -k "declar or sandbox_request or stored_grant or mid_stream"` → 14 passed. Four grants within the declaration install. Six undeclared grants (another path, a sibling `/srv/reports-old`, a write grant on a read-only path, an environment name, a port, a preload) each fail with the exact D-3 text, leaving no catalog entry or worker log. A catalog edited to grant more fails `start()`. `read_sandbox_request` returns the declaration or empty lists, and refuses a SHA-256 mismatch, two manifests, an oversized manifest and a non-zip. Without the `_start_worker` check, 7 of the 13 new tests fail. Full suite: 1617 passed, 1 skipped.
 
-### [ ] S-3: The sandbox is on by default
+### [x] S-3: The sandbox is on by default
 - Files: `pytincture/microapps/manager.py`, the tests listed under "Today"
   (`sandbox=False` added where D-6 applies), `tests/live_microapp_server.py`,
   `tests/test_live_microapps.py`.
@@ -148,6 +148,7 @@ the spike in draft PR #441.
   - the CI smoke script `python scripts/smoke_optional_extra.py microapps`;
   - the Chromium e2e for microapps.
 - Needs: S-2.
+- Done 2026-12-07: `pytest tests/test_live_microapps.py -k "by_default or names_the_opt_out"` → 2 passed. A default manager's BFF gets `PermissionError` reading `/etc/hostname`. With `landlock_abi` faked to 0, `start()` raises the D-5 text and takes no store lock, while `sandbox=False` starts. Both tests fail with the old default. Full suite: 1619 passed, 1 skipped. `scripts/smoke_optional_extra.py microapps` passed (default manager, sandboxed). `npx playwright test --config playwright.microapps.config.mjs --project chromium` → 2 passed, including the declared stream folder (D-9).
 
 ### [ ] S-4: The demo declares its system access
 - Files: `demo/microapp-sandbox/host.py` and its system app source (the
@@ -198,3 +199,4 @@ the spike in draft PR #441.
 ## Decided while building
 - **D-8: `read_sandbox_request` copies the wheel to a private temporary folder, checks the hash there and reads that copy,** as install does. So the file read is the one hashed. Cost if wrong: none.
 - **D-9: The two existing callers that grant a folder now declare it.** These are the mid-stream test and the browser e2e fixture's stream app (`stream_artifacts(..., sandbox=...)`). Under D-3 their grants would otherwise be refused. Cost if wrong: none.
+- **D-10: Likely failure 1 didn't happen.** With only the default flipped, all 161 tests in the microapp test files passed sandboxed. The 23 explicit `sandbox=False` constructions (D-6) are there so the tests also run without Landlock, not because any test needed to run unconfined. Cost if wrong: none.

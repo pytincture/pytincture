@@ -16,7 +16,7 @@ from test_live_microapps import artifacts, stream_artifacts
 
 root = Path(tempfile.mkdtemp(prefix="pytincture-live-e2e-")).resolve()
 backend, browser = artifacts(root)
-manager = LiveMicroappManager(root / "store", PytinctureConfig(modules_path=str(root)))
+manager = LiveMicroappManager(root / "store", PytinctureConfig(modules_path=str(root)), sandbox=False)
 # Streams run in sandboxed children. With no Landlock the install fails, so
 # the browser test fails instead of skipping; the ABI is logged either way.
 LANDLOCK_ABI = landlock_abi()

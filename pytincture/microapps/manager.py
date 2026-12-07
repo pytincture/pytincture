@@ -261,6 +261,10 @@ def _stage_release(stage, app_id, backend, browser, dependencies, approval_id):
     return key, release
 
 
+# Any Landlock version will do for now; #430 Q1 may set a minimum.
+_MINIMUM_LANDLOCK_ABI = 1
+
+
 class LiveMicroappManager:
     """Single deployment-controller owner of one environment's app catalog.
 
@@ -269,7 +273,7 @@ class LiveMicroappManager:
     private, writable only by the service account, and retained across restarts.
     """
     def __init__(self, store, config: PytinctureConfig, *, prefix="/_microapps", readiness_timeout=30, max_releases=32,
-                 sandbox=False):
+                 sandbox=True):
         if not re.fullmatch(r"/[A-Za-z0-9_-]+", prefix):
             raise ValueError("prefix must be a single URL path segment")
         if not isinstance(max_releases, int) or not 1 <= max_releases <= 256:
@@ -278,7 +282,8 @@ class LiveMicroappManager:
                 config.enable_microsoft_auth, config.enable_saml_auth)) and not config.session_secret:
             raise ValueError("Live authenticated workers require an explicit shared session_secret")
         self.max_releases = max_releases
-        # Experimental: run each release's BFF calls in sandboxed children.
+        # Each release's BFF calls run in sandboxed children unless the
+        # deployment passes sandbox=False.
         self.sandbox = bool(sandbox)
         self.store = Path(store).resolve()
         self.store.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -310,6 +315,12 @@ class LiveMicroappManager:
         async with self._lock:
             if self._started:
                 return
+            if self.sandbox:
+                from pytincture.backend.sandbox import landlock_abi
+                if landlock_abi() < _MINIMUM_LANDLOCK_ABI:
+                    raise RuntimeError(
+                        "Live microapps run sandboxed by default, which needs Linux with Landlock "
+                        "(this kernel has none); pass sandbox=False to run them without it")
             import fcntl
             lease = (self.store / "manager.lock").open("a")
             try:
