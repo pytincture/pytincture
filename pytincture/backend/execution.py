@@ -7,6 +7,8 @@ import inspect
 import json
 import math
 import multiprocessing
+import os
+import struct
 import sys
 import threading
 import time
@@ -392,6 +394,164 @@ def _terminate_and_reap_process(process: multiprocessing.Process | None) -> None
         pass
 
 
+class _FrameReader:
+    """Read multiprocessing Connection frames on the event loop, without a thread."""
+
+    def __init__(self, connection: Connection, process: Any):
+        self._fd = connection.fileno()
+        self._process = process
+        self._buffer = bytearray()
+        os.set_blocking(self._fd, False)
+
+    async def _readable(self, timeout: float | None) -> None:
+        loop = asyncio.get_running_loop()
+        deadline = None if timeout is None else loop.time() + timeout
+        while True:
+            ready = loop.create_future()
+            loop.add_reader(self._fd, lambda: ready.done() or ready.set_result(None))
+            try:
+                # Wake up now and then: a dead child whose descriptor stays
+                # open elsewhere must still end the stream.
+                wait = 0.5 if deadline is None else min(0.5, deadline - loop.time())
+                if wait <= 0:
+                    raise IsolatedExecutionTimeout("isolated BFF call timed out")
+                await asyncio.wait_for(ready, wait)
+                return
+            except asyncio.TimeoutError:
+                try:
+                    alive = self._process.is_alive()
+                except (AssertionError, OSError, ValueError):
+                    alive = False
+                if not alive:
+                    raise IsolatedExecutionFailed("isolated BFF process exited") from None
+            finally:
+                loop.remove_reader(self._fd)
+
+    async def _exactly(self, size: int, timeout: float | None) -> bytes:
+        loop = asyncio.get_running_loop()
+        deadline = None if timeout is None else loop.time() + timeout
+        while len(self._buffer) < size:
+            try:
+                chunk = os.read(self._fd, max(65536, size - len(self._buffer)))
+            except BlockingIOError:
+                await self._readable(None if deadline is None else deadline - loop.time())
+                continue
+            except OSError as exc:
+                raise IsolatedExecutionFailed("invalid isolated BFF response") from exc
+            if not chunk:
+                raise IsolatedExecutionFailed("isolated BFF process exited")
+            self._buffer += chunk
+        data = bytes(self._buffer[:size])
+        del self._buffer[:size]
+        return data
+
+    async def frame(self, timeout: float | None = None) -> tuple[bytes, bytes]:
+        loop = asyncio.get_running_loop()
+        deadline = None if timeout is None else loop.time() + timeout
+        (size,) = struct.unpack("!i", await self._exactly(4, timeout))
+        if size < _IPC_HEADER_BYTES or size > _IPC_HEADER_BYTES + _STREAM_FRAME_MAX_BYTES:
+            raise IsolatedExecutionFailed("invalid isolated BFF response")
+        message = await self._exactly(size, None if deadline is None else deadline - loop.time())
+        if not message.startswith(_IPC_MAGIC):
+            raise IsolatedExecutionFailed("invalid isolated BFF response")
+        return message[len(_IPC_MAGIC):_IPC_HEADER_BYTES], message[_IPC_HEADER_BYTES:]
+
+
+class IsolatedBFFStream:
+    """One child's @bff_stream output as an async iterator of whole records.
+
+    Records are forwarded as the child serialized them; the host only checks
+    their framing (see docs/plan-sandbox-streaming.md, D-2 and D-4). ``aclose``
+    stops the child and releases its admission slot exactly once.
+    """
+
+    def __init__(self, executor: "ProcessIsolatedBFFExecutor", invocation: IsolatedBFFInvocation,
+                 receiving: Connection, process: Any):
+        self._executor = executor
+        self._invocation = invocation
+        self._receiving = receiving
+        self._process = process
+        self._reader = _FrameReader(receiving, process)
+        self._closed = False
+        self._ended = False
+        limits = invocation.stream_limits or {}
+        self._max_bytes = int(limits.get("max_bytes", 0))
+        self.limit_violation: LimitViolation | None = None
+
+    async def _wait_started(self, timeout: float) -> None:
+        status, payload = await self._reader.frame(timeout)
+        if status != _IPC_STATUS_STARTED:
+            raise IsolatedExecutionFailed("isolated BFF stream did not start")
+
+    def __aiter__(self) -> "IsolatedBFFStream":
+        return self
+
+    async def __anext__(self) -> bytes:
+        if self._closed or self._ended:
+            raise StopAsyncIteration
+        record = bytearray()
+        while True:
+            status, payload = await self._reader.frame()
+            if status == _IPC_STATUS_ITEM_PART and payload:
+                record += payload
+                if len(record) > self._max_bytes:
+                    raise IsolatedExecutionFailed("isolated BFF stream item is too large")
+                continue
+            if status == _IPC_STATUS_ITEM:
+                record += payload
+                if len(record) > self._max_bytes:
+                    raise IsolatedExecutionFailed("isolated BFF stream item is too large")
+                if not self._invocation.raw:
+                    self._check_line(record)
+                return bytes(record)
+            if record:
+                raise IsolatedExecutionFailed("isolated BFF stream item was cut short")
+            if status == _IPC_STATUS_END and not payload:
+                self._ended = True
+                raise StopAsyncIteration
+            if status == _IPC_STATUS_RESULT_LIMIT:
+                self.limit_violation = self._parse_violation(payload)
+                self._ended = True
+                raise StopAsyncIteration
+            raise IsolatedExecutionFailed("isolated BFF stream failed")
+
+    @staticmethod
+    def _check_line(record: bytearray) -> None:
+        if not record.endswith(b"\n") or record.count(b"\n") != 1:
+            raise IsolatedExecutionFailed("invalid isolated BFF stream record")
+        try:
+            record.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise IsolatedExecutionFailed("invalid isolated BFF stream record") from exc
+
+    def _parse_violation(self, payload: bytes) -> LimitViolation | None:
+        if not payload or len(payload) > _IPC_LIMIT_DIAGNOSTIC_BYTES:
+            return None
+        try:
+            data = json.loads(payload, object_pairs_hook=_unique_json_object,
+                              parse_constant=_reject_json_constant)
+            violation = LimitViolation(**data)
+        except (TypeError, ValueError, UnicodeDecodeError):
+            return None
+        limits = self._invocation.stream_limits or {}
+        expected = {"BFF_STREAM_MAX_BYTES": limits.get("max_bytes"),
+                    "BFF_STREAM_MAX_ITEMS": limits.get("max_items"),
+                    "BFF_RESULT_MAX_DEPTH": limits.get("max_depth")}
+        if violation.setting not in expected or violation.limit != expected[violation.setting]:
+            return None
+        return violation
+
+    async def aclose(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            _close_isolated_connection(self._receiving)
+            await asyncio.to_thread(_terminate_and_reap_process, self._process)
+        finally:
+            self._executor._release(self._invocation.subject)
+
+
 class ProcessIsolatedBFFExecutor:
     """Spawn one resource-limited child per call and terminate it on timeout."""
 
@@ -467,6 +627,37 @@ class ProcessIsolatedBFFExecutor:
         finally:
             sending.close()
         return receiving, process
+
+    def _child_options(self, invocation: IsolatedBFFInvocation) -> dict[str, Any]:
+        return {
+            "cpu_seconds": self.cpu_seconds,
+            "memory_bytes": self.memory_bytes,
+            **{
+                name: getattr(self, name)
+                if getattr(invocation, name) is None
+                else getattr(invocation, name)
+                for name in ("result_max_bytes", "result_max_depth", "result_max_items")
+            },
+        }
+
+    async def open_stream(self, invocation: IsolatedBFFInvocation) -> IsolatedBFFStream:
+        """Start a child for a @bff_stream call and wait, within the call timeout, for it to start."""
+        if invocation.stream_limits is None:
+            raise ValueError("open_stream needs stream_limits")
+        self._acquire(invocation.subject)
+        try:
+            receiving, process = await asyncio.to_thread(
+                self._start_child, invocation, self._child_options(invocation))
+        except BaseException:
+            self._release(invocation.subject)
+            raise
+        stream = IsolatedBFFStream(self, invocation, receiving, process)
+        try:
+            await stream._wait_started(invocation.wall_time_seconds)
+        except BaseException:
+            await stream.aclose()
+            raise
+        return stream
 
     def execute(self, invocation: IsolatedBFFInvocation) -> bytes:
         result_limits = {

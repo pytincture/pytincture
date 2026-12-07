@@ -1,12 +1,19 @@
 """Streaming @bff_stream results out of isolated and sandboxed BFF children."""
 
+import asyncio
 import hashlib
 import json
+import os
+import time
+from multiprocessing.connection import Connection
 
 import pytest
 
 from pytincture.backend.execution import (
     IsolatedBFFInvocation,
+    IsolatedBFFStream,
+    IsolatedExecutionFailed,
+    IsolatedExecutionTimeout,
     ProcessIsolatedBFFExecutor,
     _STREAM_FRAME_MAX_BYTES,
 )
@@ -60,6 +67,33 @@ class Worker:
     @bff_stream()
     def single(self):
         return {"only": True}
+
+    @bff_stream()
+    def endless(self):
+        import os
+        open("pid", "w").write(str(os.getpid()))
+        while True:
+            yield "x" * 4096
+
+    @bff_stream()
+    def sleeper(self):
+        import os, time
+        open("pid", "w").write(str(os.getpid()))
+        yield "first"
+        time.sleep(60)
+        yield "never"
+
+    @bff_stream()
+    def slow_start(self):
+        import time
+        time.sleep(60)  # setup work before the iterator exists
+        return iter(["never"])
+
+    @bff_stream()
+    def dies(self):
+        import os
+        yield 1
+        os._exit(3)
 '''
 
 
@@ -176,3 +210,151 @@ def test_a_streaming_response_object_fails_before_starting(module):
 def test_a_plain_value_streams_as_one_item(module):
     frames = child_frames(invocation(module, "single"))
     assert frames == [("S", b""), ("I", serialize_stream_item({"only": True}).encode()), ("E", b"")]
+
+
+def run(coroutine):
+    return asyncio.run(coroutine)
+
+
+async def collect(pool, call):
+    stream = await pool.open_stream(call)
+    try:
+        return [record async for record in stream], stream.limit_violation
+    finally:
+        await stream.aclose()
+
+
+def gone_within(pid, seconds):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_host_stream_yields_records_then_ends(module):
+    pool = executor()
+    records, violation = run(collect(pool, invocation(module, "async_items")))
+    assert records == [serialize_stream_item({"n": 1}).encode(), serialize_stream_item(["two"]).encode()]
+    assert violation is None
+    assert pool.active_users == {}
+
+
+def test_host_reassembles_split_items(module):
+    size = _STREAM_FRAME_MAX_BYTES + 10
+    records, _ = run(collect(executor(), invocation(module, "big_raw", args=(size,), raw=True, max_bytes=size)))
+    assert records == [b"x" * size]
+
+
+def test_a_child_limit_ends_the_stream_normally_and_is_reported(module):
+    records, violation = run(collect(executor(), invocation(module, "many", max_items=2)))
+    assert records == [b"0\n", b"1\n"]
+    assert violation.setting == "BFF_STREAM_MAX_ITEMS" and violation.limit == 2
+
+
+@pytest.mark.parametrize("member", ["fails_after_one", "dies"])
+def test_a_crash_mid_stream_raises(module, member):
+    pool = executor()
+
+    async def exercise():
+        stream = await pool.open_stream(invocation(module, member))
+        try:
+            assert await stream.__anext__() == b"1\n"
+            with pytest.raises(IsolatedExecutionFailed):
+                await stream.__anext__()
+        finally:
+            await stream.aclose()
+
+    run(exercise())
+    assert pool.active_users == {}
+
+
+@pytest.mark.parametrize("member", ["endless", "sleeper"])
+def test_aclose_stops_a_blocked_child_and_frees_the_slot(module, member, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)  # the BFFs write their pid to the working folder
+    pool = executor()
+
+    async def exercise():
+        stream = await pool.open_stream(invocation(module, member))
+        await stream.__anext__()
+        await asyncio.sleep(0.2)  # endless fills the pipe and blocks in send
+        pid = int((tmp_path / "pid").read_text())
+        await stream.aclose()
+        await stream.aclose()  # a second close changes nothing
+        return pid
+
+    pid = run(exercise())
+    assert gone_within(pid, 2)
+    assert pool.active_users == {}
+    assert pool._capacity._value == 2
+
+
+def test_a_child_that_never_starts_times_out_with_the_call_timeout(module):
+    pool = executor()
+    started = time.monotonic()
+    with pytest.raises(IsolatedExecutionTimeout):
+        run(pool.open_stream(invocation(module, "slow_start", wall_time=0.5)))
+    assert time.monotonic() - started < 5
+    assert pool.active_users == {}
+
+
+class _Alive:
+    pid = None
+
+    def is_alive(self):
+        return True
+
+
+def fake_stream(frames, *, raw=False, max_bytes=1 << 20):
+    """A stream fed by hand-written frames, as a misbehaving child could send."""
+    read_fd, write_fd = os.pipe()
+    writer = Connection(write_fd, readable=False)
+    for frame in frames:
+        writer.send_bytes(b"PTB1" + frame)
+    writer.close()
+    call = IsolatedBFFInvocation(
+        module_path="m.py", modules_root=".", class_name="C", member_name="m", source_digest="",
+        operation={}, user=None, args=(), kwargs={}, subject="s", wall_time_seconds=1,
+        stream_limits={"max_bytes": max_bytes, "max_items": 10, "max_depth": 8}, raw=raw)
+    pool = executor()
+    pool._acquire("s")
+    return pool, IsolatedBFFStream(pool, call, Connection(read_fd, writable=False), _Alive())
+
+
+@pytest.mark.parametrize("frames", [
+    [b"Ione\ntwo\n"],              # two records in one item
+    [b"Ino newline"],                # not a JSON line
+    [b"I\xff\xfe\n"],             # not UTF-8
+    [b"Jhalf", b"E"],                # item cut short
+    [b"Ox"],                         # an ordinary result inside a stream
+    [b"I" + b"x" * 20 + b"\n"],     # bigger than the stream's byte limit
+], ids=["two-lines", "no-newline", "not-utf8", "cut-short", "wrong-status", "too-big"])
+def test_bad_frames_count_as_a_crash(frames):
+    pool, stream = fake_stream(frames, max_bytes=16)
+
+    async def exercise():
+        try:
+            with pytest.raises(IsolatedExecutionFailed):
+                await stream.__anext__()
+        finally:
+            await stream.aclose()
+
+    run(exercise())
+    assert pool.active_users == {}
+
+
+def test_end_of_file_without_end_frame_is_a_crash():
+    pool, stream = fake_stream([b"I1\n"])
+
+    async def exercise():
+        try:
+            assert await stream.__anext__() == b"1\n"
+            with pytest.raises(IsolatedExecutionFailed):
+                await stream.__anext__()
+        finally:
+            await stream.aclose()
+
+    run(exercise())

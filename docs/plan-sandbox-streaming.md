@@ -97,7 +97,7 @@ Status: approved 2026-12-07
 - Needs: nothing
 - Done 2026-12-07: `pytest tests/test_isolated_streaming.py` → 9 passed (sync and async, raw `str`/`bytes`/empty, a split 2 MiB item, failure after one item, item and byte limits, a `StreamingResponse` refused, a plain value as one item). Existing isolated and sandbox tests: 15 passed.
 
-### [ ] S-2: The host turns a child into a bounded async stream
+### [x] S-2: The host turns a child into a bounded async stream
 - Files:
   - `backend/execution.py`: `ProcessIsolatedBFFExecutor.open_stream`, inherited by `SandboxedBFFExecutor`
   - `tests/test_isolated_streaming.py`
@@ -113,6 +113,7 @@ Status: approved 2026-12-07
   - oversized and multi-line frames count as failures
   - a child that never sends `S` times out with the call timeout
 - Needs: S-1
+- Done 2026-12-07: `pytest tests/test_isolated_streaming.py` → 24 passed, 4 runs in a row. Covered: records and split items reassembled; a child limit ends normally with the violation reported; a crash (`F`, or `os._exit`) raises; `aclose()` stops a child blocked in `send` or `sleep` within 2 s, twice in a row, freeing the slot and leaving the semaphore at full capacity; a slow setup times out with the call timeout; six kinds of bad frames and a missing `E` count as a crash.
 
 ### [ ] S-3: The BFF route streams in isolated and sandboxed modes
 - Files:
@@ -199,3 +200,5 @@ Status: approved 2026-12-07
 ## Decided while building
 
 - **D-13: Items larger than one frame are split.** A frame carries at most 1 MiB. A larger record goes as `J` frames (more of this item follows) and a final `I`. The host counts an item at `I` and counts bytes on every frame. An empty raw item is one empty `I` frame. Without this, a raw item over the cap would behave differently from trusted mode, and the browser's 8 MiB NDJSON cap still applies on its own side. If this is wrong, it's one more status to handle; the frame protocol doesn't otherwise change. (Claude)
+- **D-14: Termination reuses the existing helper.** `_terminate_and_reap_process` sends SIGTERM and then SIGKILL after 0.5 s, not the 1 s written in D-7, so ordinary and stream calls share one cleanup path. (Claude)
+- **D-15: The frame reader checks that the child is alive every 0.5 s while waiting.** A dead child whose socket stays open elsewhere, such as in the fork server, would otherwise keep a stream open until the idle timeout. (Claude)
