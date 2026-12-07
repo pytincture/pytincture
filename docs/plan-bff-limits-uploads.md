@@ -1,0 +1,175 @@
+# `@bff_limits` phase 2: per-method upload limits (#428)
+
+Status: approved 2026-12-07
+
+Phase 1 (#429) made result, request-shape, timeout and stream limits declarable.
+Uploads weren't, because the BFF body is read before the server knows who is
+calling or which method they want. So raising the byte limit there would let
+anyone send the bigger body. This adds two declarable limits, the request byte
+limit and the upload timeout. A method that raises either one is checked
+(sign-in, application, CSRF, replay token, `@bff_policy` and the policy hook)
+*before* its body is read, as decided on #428 on 2026-12-07. Phase 1's other
+decision from that day is here too: when a host lowers a limit below what an installed
+microapp declared, the manager's error names the app, the method and the setting.
+
+## Today
+- `pytincture/backend/app.py` `_admit_bff_call` (the route dependency) calls
+  `_buffer_bff_request_body` before taking an execution slot. Buffering holds
+  the ingress gates (`BFF_REQUEST_INGRESS_MAX_QUEUE`, per-peer concurrency), checks
+  `Content-Length` and the received bytes against `BFF_REQUEST_MAX_BYTES` (8 MiB),
+  and stops at `BFF_REQUEST_INGRESS_TIMEOUT_SECONDS` (10 s).
+  `RequestBodyLimitMiddleware` caps every request at `MAX_REQUEST_BODY_BYTES`
+  (16 MiB) before routing.
+- `class_call` then runs, in order:
+  1. authentication (session, bearer token, MCP, or no-auth);
+  2. operation lookup (`_registered_bff_operation`, static, no import);
+  3. API-client and external checks;
+  4. the application's exports;
+  5. `_apply_bff_call_limits`;
+  6. `_validate_bff_browser_request`;
+  7. `_validate_csrf`;
+  8. `_canonical_bff_arguments`, which parses the buffered body;
+  9. `_validate_bff_replay_token`;
+  10. `@bff_policy`;
+  11. the policy hook, which receives `request`.
+
+  Nothing before step 8 uses the body. The replay proof doesn't cover it.
+- `pytincture/backend/limit_overrides.py`: `LIMITS`, `BFFCallLimits`, `LimitPolicy`.
+- The MCP adapter (`app.py:4854`) builds a request whose body is already in memory
+  and runs `_admit_bff_call` itself.
+- Live microapps: workers run with `BFF_LIMITS_LOWER_ONLY=true`. A release whose
+  declaration is above a lowered host value fails worker startup, and the
+  manager only says `Microapp worker exited; inspect <worker.log>`.
+- Not touched: authentication request bodies (`_buffer_auth_request_body`), the
+  ingress concurrency and queue limits, and `MAX_REQUEST_BODY_BYTES`, all of
+  which stay global.
+
+## Decisions
+- **D-1: Two new declarable limits: `request_max_bytes` (`BFF_REQUEST_MAX_BYTES`,
+  bytes) and `request_ingress_timeout_seconds`
+  (`BFF_REQUEST_INGRESS_TIMEOUT_SECONDS`, seconds).** Names follow the settings,
+  as in phase 1. (Claude)
+- **D-2: Only a method that *raises* either one uses the new order.** Every other
+  call, including one that lowers them, keeps today's order exactly: body first,
+  then the checks, and the lowered limit is applied when the body is parsed. Existing apps and
+  their policy hooks see no change. The cost is two orders to keep correct; both
+  get tests. (Claude)
+- **D-3: For a raised method, the server finds the operation from the URL first,
+  then holds the ingress gates and runs steps 1–7 and 9–11 before reading any
+  of the body.** Then it reads the body under the method's limits, takes the
+  execution slot, and parses the arguments. Holding the ingress gates bounds how
+  many callers can be in the checks at once, the same way uploads are bounded
+  today. The checks run under a deadline of `BFF_CALL_TIMEOUT_SECONDS` from when
+  they start. The call's own deadline starts at admission, as today. A replay
+  proof is spent even if the upload then fails, and the client gets a new one, as after any
+  failed call. (user: auth before body; Claude: the details)
+- **D-4: A policy hook can't read the body of a raised method.** For those calls
+  `request.body()` raises `RuntimeError("The BFF request body is read after
+  authorization for methods with a raised upload limit")`, which surfaces as a 500. Hooks
+  that need the arguments must not be used with raised uploads; the docs say so.
+  (Claude) If this is wrong, a hook that reads the body fails loudly, not silently.
+- **D-5: Public (no-auth) methods can't raise either upload limit.** It's checked with
+  the other ceilings, so startup fails, or a reload rejects the file. With no sign-in to
+  check, raising the limit would just let anyone send more. (Claude)
+- **D-6: A `request_max_bytes` ceiling above `MAX_REQUEST_BODY_BYTES` is a
+  configuration error.** The middleware would refuse those bodies anyway, so say so at
+  startup. (Claude)
+- **D-7: The manager checks a release's declarations against the host's current
+  limits before starting its worker, at install and at start.** It reuses
+  `LimitPolicy(lower_only=True).violations` on the release's prebuilt BFF
+  manifest. The error is `Microapp <app> release <version> declares limits above
+  this host's: <module>:<Class>.<method>: <name>=<value> exceeds <limit> (<SETTING>)`,
+  one line per violation. (user: refuse and name them; Claude: wording)
+- **D-8: MCP calls keep today's order.** Their body is already in memory, so
+  there's nothing to protect. They still get the method's raised byte limit when
+  arguments are parsed. (Claude)
+
+## Open questions
+None.
+
+## Steps
+### [ ] S-1: The two limits can be declared, checked and lowered
+- Files: `pytincture/backend/limit_overrides.py`, `pytincture/backend/bff.py`
+  (ceiling checks with the public-method rule), `pytincture/configuration.py` and
+  `pytincture/backend/app.py` (D-6), `_canonical_bff_arguments`, which parses with
+  `limits.request_max_bytes`, `tests/test_bff_limits.py`.
+- Interfaces: `LIMITS["request_max_bytes"]`, `LIMITS["request_ingress_timeout_seconds"]`,
+  and the matching `BFFCallLimits` fields. Violation text for D-5:
+  `request_max_bytes cannot be raised on a public BFF method`.
+- Check:
+  - a method that lowers `request_max_bytes` to 1 KiB gets 413 naming
+    `BFF_REQUEST_MAX_BYTES` with value `1024` for a 2 KiB body;
+  - declaring above the global value without a ceiling fails startup;
+  - a public method that raises it fails startup with the D-5 text;
+  - `BFF_LIMIT_CEILINGS={"request_max_bytes": "32MiB"}` with the default 16 MiB
+    `MAX_REQUEST_BODY_BYTES` fails configuration;
+  - the full suite passes.
+- Needs: nothing.
+
+### [ ] S-2: A method with a raised upload limit is authorized before its body is read
+- Files: `pytincture/backend/app.py`: the steps of `class_call` before argument parsing move
+  into `_authorize_bff_call(request, application, file_path, class_name,
+  function_name) -> BFFAuthorization` (user, operation, limits, module path),
+  shared by both orders. `_admit_bff_call` looks up the operation from the path
+  params and chooses the order. `_buffer_bff_request_body` takes the limits to
+  apply. `tests/test_bff_limits.py`.
+- Check (a test ASGI `receive` counts body bytes handed to the server), for a method
+  declaring `request_max_bytes="12MiB"` with a 12 MiB ceiling:
+  - anonymous: 401, 0 body bytes read;
+  - signed in, missing CSRF: 403, 0 bytes;
+  - signed in, policy hook returns False: 403, 0 bytes;
+  - authorized, 10 MiB body: 200, and the method got the body;
+  - authorized, `Content-Length` 13 MiB: 413 naming `BFF_REQUEST_MAX_BYTES` and
+    value 12582912, 0 bytes read;
+  - `request_ingress_timeout_seconds=30` lets a body trickle for 12 s (the global
+    is 10 s), and the global still stops an undeclared method;
+  - a policy hook that calls `request.body()` on the raised method gets the D-4
+    `RuntimeError`; on an ordinary method it still gets the body;
+  - a 9 MiB body to an ordinary method is still 413 at 8 MiB, read before the
+    checks, as today;
+  - `@bff_stream` methods with a raised limit behave the same;
+  - the full suite and the BFF e2e tests pass.
+- Needs: S-1.
+
+### [ ] S-3: The manager names the limits a release exceeds
+- Files: `pytincture/microapps/manager.py`, `tests/test_live_microapps.py` or
+  `tests/test_bff_limits.py` (next to `test_microapps_can_only_lower_limits`).
+- Check:
+  - installing a release that declares `call_timeout_seconds=60` on a host with
+    the default 30 fails with the D-7 message, and no worker is started;
+  - a host restarted with a lowered limit fails `start()` with the same message
+    for the installed release;
+  - a release within the limits installs as before.
+- Needs: S-1, because the same violation code covers the new limits.
+
+### [ ] S-4: Docs
+- Files: `docs/configuration.md` (two table rows, the order for raised uploads,
+  D-4 to D-6), `docs/contracts/bff-v1.md` ("Per-method limits": request bodies
+  are no longer always buffered under the global limit), `docs/bff-guide.md`,
+  `docs/live-microapps.md` (D-7), `CHANGELOG.md`.
+- Check: docs, configuration and contract tests pass.
+- Needs: S-2, S-3.
+
+## Likely failures
+1. A check that quietly depends on the buffered body (`request._body`, a
+   middleware, `_resolve_auth` reading form data) → it hangs or reads the stream itself
+   → S-2's "0 body bytes read" assertions catch any read before buffering.
+2. Waiting in the checks while holding an ingress slot (a slow policy hook) →
+   other uploads queue behind it → it's bounded by the checks' deadline (D-3), and S-2 adds a
+   test where a hook sleeps past it: 504, and the ingress slot is released.
+3. Two lookups of the same operation (one in admission, one in the handler)
+   disagree after a source reload in between → the handler reuses the operation found at
+   admission (`request.state.bff_operation`), so there's one lookup per call → S-2.
+4. #444 (`isolated_cpu_seconds`) merges first and touches the same `LIMITS`
+   table → a trivial merge; rebase this branch when it lands.
+5. Generated clients send large bodies with a fixed fetch timeout → covered:
+   phase 1 built declared call timeouts into clients. Uploads above the browser's
+   own limits are out of scope.
+
+## Not doing
+- Streaming request bodies to the BFF (the body is still fully buffered).
+- Per-method ingress concurrency or queue limits.
+- Changing the order for methods that don't raise an upload limit.
+- Per-operation overrides from configuration (phase 3).
+
+## Decided while building
