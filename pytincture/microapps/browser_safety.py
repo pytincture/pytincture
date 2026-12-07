@@ -20,7 +20,7 @@ from pytincture.packaged_apps import _relative
 _OPAQUE_SUFFIXES = ('.pyc', '.pyo', '.mpy', '.so', '.pyd', '.dll', '.dylib',
                     '.whl', '.zip', '.pyt', '.pyz', '.egg', '.tar', '.tar.gz',
                     '.tar.bz2', '.tar.xz', '.tgz', '.tbz2', '.txz')
-_BFF_MARKERS = {'backend_for_frontend', 'bff_http_methods', 'bff_policy', 'bff_stream', 'bff_external'}
+_BFF_MARKERS = {'backend_for_frontend', 'bff_http_methods', 'bff_limits', 'bff_policy', 'bff_stream', 'bff_external'}
 _MAX_SOURCE = 4 * 1024 * 1024
 _MAX_ARCHIVE = 256 * 1024 * 1024
 

@@ -310,7 +310,8 @@ class LiveMicroappManager:
         # added in worker.run(), and cannot replace the framework bootstrap.
         paths = [p for p in sys.path if p and Path(p).is_dir()]
         bootstrap = f"import sys; sys.path[:0] = {([framework_root] + paths)!r}; from pytincture.microapps.worker import run; run()"
-        worker_config = self.config.to_environ()
+        # Microapps may lower the host's limits, never raise them.
+        worker_config = {**self.config.to_environ(), "BFF_LIMITS_LOWER_ONLY": "true"}
         if self.sandbox:
             scratch = directory / "scratch"
             scratch.mkdir(mode=0o700, exist_ok=True)

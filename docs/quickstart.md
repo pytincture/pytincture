@@ -8,7 +8,7 @@ These examples target Pytincture 1.0.3 and keep the existing default delivery pa
 
 ## Service mode
 
-Requirements: Python 3.13 or 3.14.
+Requirements: Python 3.13, 3.14 or 3.15.
 
 ```bash
 python3.13 -m venv .venv

@@ -40,6 +40,7 @@ config = PytinctureConfig(
     allow_development_auth_origin=True,
     session_secret="pytincture-e2e-session-secret-0123456789abcdef",
     session_https_only=False,
+    bff_limit_ceilings={"call_timeout_seconds": 60},
     browser_connect_origins=("https://api.example.test",),
     environment={
         "ALLOWED_EMAILS": "e2e@example.com",

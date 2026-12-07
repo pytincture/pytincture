@@ -251,11 +251,19 @@ function bffError(status, className, method, getHeader) {
     return error;
 }
 
+// Outwait the server so its typed timeout error arrives. A method's declared
+// timeout wins over the deployment value the page supplied at load.
+export function bffTimeoutMs(config, declaredSeconds) {
+    const seconds = [declaredSeconds, config.bffTimeouts?.callSeconds, 30]
+        .find(value => Number.isFinite(value) && value > 0);
+    return Math.min(Math.max(35, seconds + 5) * 1000, 2147483647);
+}
+
 export function createBffCaller(config) {
     if (!/^[A-Za-z_]\w*$/.test(config.application || "")) throw new Error("A BFF application is required");
     return async (module, className, method, args = {}, options = {}) => {
         const request = bffRequest(config, module, className, method, args, options);
-        const response = await fetch(request.url, {...request.init, signal: AbortSignal.timeout(35000)});
+        const response = await fetch(request.url, {...request.init, signal: AbortSignal.timeout(Math.ceil(bffTimeoutMs(config, options.timeoutSeconds)))});
         if (!response.ok) throw bffError(response.status, className, method, name => response.headers?.get(name));
         return response.json();
     };

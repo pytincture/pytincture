@@ -111,7 +111,10 @@ def _bff_stub(name: str, source: str, *, bridge_module: str | None = None) -> st
             stream_body = body + [f'        return {stream_name}({target!r}, {class_name!r}, {method!r}, {payload_name}, raw={raw!r}, http_method={http_method!r})']
             classes[class_name].append(f'    def {method}({declaration}):\n' + '\n'.join(stream_body))
         else:
-            async_body = body + [f'        return {json_name}.loads(await {js_name}.pytinctureBrowserBff({call_args}))']
+            call_timeout = operation.get('limits', {}).get('call_timeout_seconds')
+            async_args = call_args if call_timeout is None else (
+                f'{target!r}, {class_name!r}, {method!r}, {json_name}.dumps({payload_name}), {http_method!r}, {call_timeout!r}')
+            async_body = body + [f'        return {json_name}.loads(await {js_name}.pytinctureBrowserBff({async_args}))']
             companion = f'{method}_async'
             if (class_name, method) in async_methods:
                 classes[class_name].append(f'    async def {method}({declaration}):\n' + '\n'.join(async_body))

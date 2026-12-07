@@ -10,6 +10,7 @@ does not yet have automated qualification.
 | --- | --- | --- | --- |
 | CPython | 3.13 | CI | Unit tests, package build, and wheel smoke test. |
 | CPython | 3.14 | CI | Unit tests and editable installation. |
+| CPython | 3.15 | CI | Unit tests and editable installation. Required for `SSLContext.set_groups()` (hybrid TLS, #431). |
 | Pyodide | 0.29.3 browser distribution | CI | Bundled service/standalone runtime; Python 3.13. `pyodide-py` is not a backend dependency. |
 | MicroPython | 1.29.0-6 browser WASM | Experimental CI | Opt-in portable delivery; defined portable Python profile, not arbitrary CPython compatibility. |
 | dhxpyt | 0.9.18 browser fixture | CI | Legacy service mode prefers the matching backend wheel, then its permitted development fallback, then the built-in complete-wheel lock. Explicit `widgetSource` overrides this order. Other Widgetsets follow the [widget source policy](widgetset-packaging.md). |

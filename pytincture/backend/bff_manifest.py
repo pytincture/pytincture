@@ -16,9 +16,9 @@ _DIGEST = re.compile(r'^[a-f0-9]{64}$')
 
 def _parser_identity():
     from pytincture import __version__, dataclass, bff_docs
-    from pytincture.backend import bff
+    from pytincture.backend import bff, limit_overrides
     digest = hashlib.sha256()
-    for module in (dataclass, bff_docs, bff):
+    for module in (dataclass, bff_docs, bff, limit_overrides):
         digest.update(Path(module.__file__).read_bytes())
     digest.update(Path(__file__).read_bytes())
     return {'version': __version__, 'parser_sha256': digest.hexdigest(),

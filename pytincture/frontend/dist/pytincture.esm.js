@@ -546,6 +546,7 @@ __import__('importlib').invalidate_caches()`);
 var browser_runtimes_exports = {};
 __export(browser_runtimes_exports, {
   BROWSER_RUNTIMES: () => BROWSER_RUNTIMES,
+  bffTimeoutMs: () => bffTimeoutMs,
   createBffCaller: () => createBffCaller,
   createBffStreamCaller: () => createBffStreamCaller,
   createBffSyncCaller: () => createBffSyncCaller,
@@ -803,11 +804,16 @@ function bffError(status, className, method, getHeader) {
   error.limit_value = valid ? value : null;
   return error;
 }
+function bffTimeoutMs(config, declaredSeconds) {
+  var _a;
+  const seconds = [declaredSeconds, (_a = config.bffTimeouts) == null ? void 0 : _a.callSeconds, 30].find((value) => Number.isFinite(value) && value > 0);
+  return Math.min(Math.max(35, seconds + 5) * 1e3, 2147483647);
+}
 function createBffCaller(config) {
   if (!/^[A-Za-z_]\w*$/.test(config.application || "")) throw new Error("A BFF application is required");
   return async (module, className, method, args = {}, options = {}) => {
     const request = bffRequest(config, module, className, method, args, options);
-    const response = await fetch(request.url, { ...request.init, signal: AbortSignal.timeout(35e3) });
+    const response = await fetch(request.url, { ...request.init, signal: AbortSignal.timeout(Math.ceil(bffTimeoutMs(config, options.timeoutSeconds))) });
     if (!response.ok) throw bffError(response.status, className, method, (name) => {
       var _a;
       return (_a = response.headers) == null ? void 0 : _a.get(name);
@@ -1145,6 +1151,7 @@ var DEFAULT_CONFIG = {
   allowPublicWidgetIndex: null,
   requestUuid: null,
   csrfCookieName: null,
+  bffTimeouts: null,
   mode: "auto",
   // 'package', 'inline', or 'auto'
   pyodideBaseUrl: "./frontend/pyodide/0.29.3/full/",
@@ -1558,6 +1565,11 @@ function defaultCsrfCookieName() {
   }
   return "pytincture-dev-csrf";
 }
+function normalizeBffTimeouts(value) {
+  const valid = (seconds) => Number.isFinite(seconds) && seconds > 0;
+  if (!valid(value == null ? void 0 : value.callSeconds) || !valid(value == null ? void 0 : value.streamIdleSeconds)) return null;
+  return Object.freeze({ callSeconds: value.callSeconds, streamIdleSeconds: value.streamIdleSeconds });
+}
 function normalizeCsrfCookieName(cookieName) {
   const selected = cookieName || defaultCsrfCookieName();
   if (!isCsrfCookieName(selected)) {
@@ -1593,6 +1605,7 @@ function normalizeConfig(arg1, widgetlib, entrypoint) {
     merged.pyodideBaseUrl = ensureTrailingSlash(merged.pyodideBaseUrl);
     merged.requestUuid = merged.requestUuid || makeRequestId();
     merged.csrfCookieName = normalizeCsrfCookieName(merged.csrfCookieName);
+    merged.bffTimeouts = normalizeBffTimeouts(merged.bffTimeouts);
     merged.entrypoint = merged.entrypoint || merged.application;
     merged.devWidgetHost = resolveDevWidgetHost(merged.devWidgetHost);
     if (merged.allowPublicWidgetIndex === null) {
@@ -2790,6 +2803,7 @@ output.getvalue()`);
 async function runTinctureApp(arg1, widgetlib, entrypoint) {
   const config = normalizeConfig(arg1, widgetlib, entrypoint);
   globalThis.__pytinctureCsrfCookieName = config.csrfCookieName;
+  globalThis.__pytinctureBffTimeouts = config.bffTimeouts;
   const loadingOverlay = ensureLoadingOverlay(config);
   if (config.enableBackendLogging) {
     enableBackendLogging(config.logEndpoint, config.csrfCookieName);
@@ -2860,6 +2874,7 @@ globalThis.__pytinctureTesting = Object.freeze({
   frameworkCacheName,
   normalizeConfig,
   normalizeCsrfCookieName,
+  normalizeBffTimeouts,
   readCookieValue,
   isExternalAssetUrl,
   isValidSubresourceIntegrity,

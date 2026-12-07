@@ -139,6 +139,10 @@ class IsolatedBFFInvocation:
     kwargs: dict[str, Any]
     subject: str
     wall_time_seconds: float
+    # None uses the executor's configured limit.
+    result_max_bytes: int | None = None
+    result_max_depth: int | None = None
+    result_max_items: int | None = None
     # Experimental: per-call permissions supplied by the microapp host.
     platform_permissions: Any = None
 
@@ -358,6 +362,12 @@ class ProcessIsolatedBFFExecutor:
         return receiving, process
 
     def execute(self, invocation: IsolatedBFFInvocation) -> bytes:
+        result_limits = {
+            name: getattr(self, name)
+            if getattr(invocation, name) is None
+            else getattr(invocation, name)
+            for name in ("result_max_bytes", "result_max_depth", "result_max_items")
+        }
         self._acquire(invocation.subject)
         receiving: Connection | None = None
         process: multiprocessing.Process | None = None
@@ -366,9 +376,7 @@ class ProcessIsolatedBFFExecutor:
             receiving, process = self._start_child(invocation, {
                 "cpu_seconds": self.cpu_seconds,
                 "memory_bytes": self.memory_bytes,
-                "result_max_bytes": self.result_max_bytes,
-                "result_max_depth": self.result_max_depth,
-                "result_max_items": self.result_max_items,
+                **result_limits,
             })
             while True:
                 remaining = deadline - time.monotonic()
@@ -377,7 +385,7 @@ class ProcessIsolatedBFFExecutor:
                 if receiving.poll(min(0.05, remaining)):
                     try:
                         message = receiving.recv_bytes(
-                            max(self.result_max_bytes, _IPC_LIMIT_DIAGNOSTIC_BYTES) + _IPC_HEADER_BYTES
+                            max(result_limits["result_max_bytes"], _IPC_LIMIT_DIAGNOSTIC_BYTES) + _IPC_HEADER_BYTES
                         )
                     except (EOFError, OSError) as exc:
                         raise IsolatedExecutionFailed(
@@ -385,9 +393,7 @@ class ProcessIsolatedBFFExecutor:
                         ) from exc
                     status, payload = _decode_isolated_message(
                         message,
-                        result_max_bytes=self.result_max_bytes,
-                        result_max_depth=self.result_max_depth,
-                        result_max_items=self.result_max_items,
+                        **result_limits,
                     )
                     process.join(timeout=0.1)
                     if status == _IPC_STATUS_OK:

@@ -35,6 +35,17 @@ async def main():
 
     callbacks.append(create_proxy(clicked))
     button.addEventListener('click', callbacks[-1])
+    slow = js.document.createElement('p')
+    slow.id = 'slow'
+    slow.textContent = 'Wait past 35 seconds'
+    js.document.body.appendChild(slow)
+
+    async def wait():
+        results = await asyncio.gather(service.slow_declared(), service.slow_deployment())
+        slow.textContent = ' and '.join(results)
+
+    callbacks.append(create_proxy(lambda event: ensure_future(wait())))
+    slow.addEventListener('click', callbacks[-1])
     combined = await service.combine_async(1, 2, 3, mode='sum')
     assert combined['total'] == 6 and combined['options']['mode'] == 'sum'
     assert (await service.ping_async())['ok']

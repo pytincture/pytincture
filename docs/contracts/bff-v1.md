@@ -278,6 +278,14 @@ overrides that default; `api_docs_scope="public"` still excludes session methods
 including nested module folders; aggregate docs return 404. Swagger operations
 are class/method paths relative to an extensionless module class-call server URL.
 
+## Per-method limits
+
+`@bff_limits` values come from the static manifest and apply after the operation
+is found and the caller is authorized for the application. Request bodies are
+still buffered under the global byte limit. Diagnostics keep the global setting
+name and report the value that applied. See the
+[configuration reference](../configuration.md#per-method-bff-limits).
+
 ## RC11 limit diagnostics
 
 Framework resource failures add `limit` metadata and the `X-Pytincture-Limit`,

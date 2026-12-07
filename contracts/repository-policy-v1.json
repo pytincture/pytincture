@@ -15,6 +15,7 @@
       "required_checks": [
         "Python 3.13 tests",
         "Python 3.14 tests",
+        "Python 3.15 tests",
         "Validate Python package",
         "Validate JavaScript runtime",
         "Repository secret scan"
@@ -24,6 +25,7 @@
       "required_checks": [
         "Python 3.13 tests",
         "Python 3.14 tests",
+        "Python 3.15 tests",
         "Validate release artifacts",
         "Release qualification gates",
         "Dependency vulnerability audit",

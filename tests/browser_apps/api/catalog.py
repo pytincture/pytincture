@@ -1,4 +1,6 @@
-from pytincture.dataclass import backend_for_frontend, bff_http_methods, bff_stream
+import asyncio
+
+from pytincture.dataclass import backend_for_frontend, bff_http_methods, bff_limits, bff_stream
 
 PRIVATE_MARKER = 'server-implementation-must-not-be-shipped'
 DEFAULT_LIMIT = 3
@@ -15,6 +17,15 @@ class Catalog:
     @bff_http_methods('GET')
     def ping(self):
         return {'ok': True}
+
+    @bff_limits(call_timeout_seconds=60)
+    async def slow_declared(self):
+        await asyncio.sleep(37)
+        return 'declared'
+
+    async def slow_deployment(self):
+        await asyncio.sleep(37)
+        return 'deployment'
 
     @bff_stream
     def events(self):

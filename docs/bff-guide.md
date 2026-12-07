@@ -7,6 +7,7 @@ uses the same class-shaped API over HTTP.
 from pytincture.dataclass import (
     backend_for_frontend,
     bff_http_methods,
+    bff_limits,
     bff_policy,
     bff_stream,
 )
@@ -20,6 +21,10 @@ class Reports:
     @bff_policy(role="reader")
     def status(self):
         return {"ready": True, "email": self._user["email"]}
+
+    @bff_limits(result_max_bytes="200MiB", call_timeout_seconds=120)
+    def export(self):
+        return {"rows": []}
 
     @bff_stream()
     async def rows(self):
