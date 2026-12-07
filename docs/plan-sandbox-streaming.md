@@ -80,7 +80,7 @@ Status: approved 2026-12-07
 
 ## Steps
 
-### [ ] S-1: The child sends a stream as frames
+### [x] S-1: The child sends a stream as frames
 - Files:
   - `backend/execution.py`: `_isolated_worker`, plus a new `_stream_worker` path chosen by `invocation.operation["stream"]["enabled"]`
   - `tests/test_isolated_streaming.py` (new)
@@ -95,6 +95,7 @@ Status: approved 2026-12-07
   - item and byte limits stop the child early with `L`
   - a `StreamingResponse` return gives `F` before `S`
 - Needs: nothing
+- Done 2026-12-07: `pytest tests/test_isolated_streaming.py` → 9 passed (sync and async, raw `str`/`bytes`/empty, a split 2 MiB item, failure after one item, item and byte limits, a `StreamingResponse` refused, a plain value as one item). Existing isolated and sandbox tests: 15 passed.
 
 ### [ ] S-2: The host turns a child into a bounded async stream
 - Files:
@@ -196,3 +197,5 @@ Status: approved 2026-12-07
 - The other open questions in #430 (kernels, runtimes, declared access, network and so on).
 
 ## Decided while building
+
+- **D-13: Items larger than one frame are split.** A frame carries at most 1 MiB. A larger record goes as `J` frames (more of this item follows) and a final `I`. The host counts an item at `I` and counts bytes on every frame. An empty raw item is one empty `I` frame. Without this, a raw item over the cap would behave differently from trusted mode, and the browser's 8 MiB NDJSON cap still applies on its own side. If this is wrong, it's one more status to handle; the frame protocol doesn't otherwise change. (Claude)

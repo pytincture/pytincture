@@ -12,6 +12,7 @@ import threading
 import time
 from dataclasses import asdict, dataclass
 from multiprocessing.connection import Connection
+from collections.abc import Iterable
 from typing import Any
 
 from pytincture.backend.results import BFFResultLimitExceeded, encode_bff_result
@@ -40,6 +41,13 @@ _IPC_MAGIC = b"PTB1"
 _IPC_STATUS_OK = b"O"
 _IPC_STATUS_RESULT_LIMIT = b"L"
 _IPC_STATUS_FAILED = b"F"
+# Streams: S once the method returned an iterator, then J* I per item (J frames
+# carry the start of an item too large for one frame), then E on normal end.
+_IPC_STATUS_STARTED = b"S"
+_IPC_STATUS_ITEM_PART = b"J"
+_IPC_STATUS_ITEM = b"I"
+_IPC_STATUS_END = b"E"
+_STREAM_FRAME_MAX_BYTES = 1024 * 1024
 _IPC_HEADER_BYTES = len(_IPC_MAGIC) + 1
 _IPC_LIMIT_DIAGNOSTIC_BYTES = 512
 
@@ -49,10 +57,19 @@ def _isolated_message(status: bytes, payload: bytes = b"") -> bytes:
         _IPC_STATUS_OK,
         _IPC_STATUS_RESULT_LIMIT,
         _IPC_STATUS_FAILED,
+        _IPC_STATUS_STARTED,
+        _IPC_STATUS_ITEM_PART,
+        _IPC_STATUS_ITEM,
+        _IPC_STATUS_END,
     }:
         raise ValueError("invalid isolated BFF message status")
-    if status == _IPC_STATUS_FAILED and payload:
-        raise ValueError("isolated BFF error messages cannot include a payload")
+    if status in {_IPC_STATUS_FAILED, _IPC_STATUS_STARTED, _IPC_STATUS_END} and payload:
+        raise ValueError("isolated BFF control messages cannot include a payload")
+    if status in {_IPC_STATUS_ITEM_PART, _IPC_STATUS_ITEM} and (
+        len(payload) > _STREAM_FRAME_MAX_BYTES
+        or (status == _IPC_STATUS_ITEM_PART and not payload)
+    ):
+        raise ValueError("isolated BFF stream frame size is invalid")
     if status == _IPC_STATUS_RESULT_LIMIT and len(payload) > _IPC_LIMIT_DIAGNOSTIC_BYTES:
         raise ValueError("isolated BFF limit diagnostic is too large")
     return _IPC_MAGIC + status + payload
@@ -145,6 +162,10 @@ class IsolatedBFFInvocation:
     result_max_items: int | None = None
     # Experimental: per-call permissions supplied by the microapp host.
     platform_permissions: Any = None
+    # Streaming operations: max_bytes, max_items and max_depth for the child's
+    # own early checks. The host counts again; the child is not trusted.
+    stream_limits: dict[str, int] | None = None
+    raw: bool = False
 
 
 def _apply_process_limits(cpu_seconds: float, memory_bytes: int) -> None:
@@ -173,6 +194,89 @@ async def _resolve_result(value: Any) -> Any:
     ):
         raise TypeError("streaming BFF operations are not supported in isolated mode")
     return value
+
+
+def _stream_violation(exc: BFFResultLimitExceeded, max_bytes: int, max_items: int,
+                      sent_bytes: int) -> LimitViolation | None:
+    """Report a child-side stream limit under the setting the trusted path uses."""
+    violation = exc.violation
+    if violation is None:
+        return None
+    if violation.setting.endswith("_MAX_ITEMS"):
+        return LimitViolation("BFF_STREAM_MAX_ITEMS", max_items, violation.observed, "streaming")
+    if violation.setting.endswith("_MAX_DEPTH"):
+        return violation
+    return LimitViolation("BFF_STREAM_MAX_BYTES", max_bytes, sent_bytes + violation.observed, "streaming")
+
+
+def _send_stream(connection: Connection, value: Any, *, raw: bool, max_bytes: int,
+                 max_items: int, max_depth: int) -> None:
+    """Send a @bff_stream result as frames; limit errors propagate to the caller."""
+    from pytincture.backend.streaming import serialize_stream_item
+    from starlette.responses import StreamingResponse
+
+    if inspect.isawaitable(value):
+        value = asyncio.run(_awaited(value))
+    if isinstance(value, StreamingResponse):
+        raise TypeError("StreamingResponse objects cannot cross the process boundary")
+    # Normalize exactly as as_streaming_response does for trusted streams.
+    is_async = inspect.isasyncgen(value) or hasattr(value, "__aiter__")
+    if not is_async:
+        if isinstance(value, (str, bytes, bytearray, dict)):
+            value = [value]
+        elif not inspect.isgenerator(value) and not isinstance(value, Iterable):
+            value = [value]
+    connection.send_bytes(_isolated_message(_IPC_STATUS_STARTED))
+    state = {"bytes": 0, "items": 0}
+
+    def send_item(item: Any) -> None:
+        state["items"] += 1
+        if state["items"] > max_items:
+            raise BFFResultLimitExceeded.limit("BFF_STREAM_MAX_ITEMS", max_items, state["items"], "streaming")
+        remaining = max_bytes - state["bytes"]
+        try:
+            record = serialize_stream_item(item, raw, max_bytes=max(1, remaining),
+                                           max_depth=max_depth, max_items=max_items)
+        except BFFResultLimitExceeded as exc:
+            violation = _stream_violation(exc, max_bytes, max_items, state["bytes"])
+            raise BFFResultLimitExceeded(violation) if violation is not None else exc
+        data = record.encode("utf-8") if isinstance(record, str) else bytes(record)
+        state["bytes"] += len(data)
+        if state["bytes"] > max_bytes:
+            raise BFFResultLimitExceeded.limit("BFF_STREAM_MAX_BYTES", max_bytes, state["bytes"], "streaming")
+        # An empty raw record is still one item, sent as one empty I frame.
+        for start in range(0, max(len(data), 1), _STREAM_FRAME_MAX_BYTES):
+            part = data[start:start + _STREAM_FRAME_MAX_BYTES]
+            last = start + _STREAM_FRAME_MAX_BYTES >= len(data)
+            connection.send_bytes(_isolated_message(
+                _IPC_STATUS_ITEM if last else _IPC_STATUS_ITEM_PART, part))
+
+    if is_async:
+        async def drain() -> None:
+            iterator = value.__aiter__()
+            try:
+                async for item in iterator:
+                    send_item(item)
+            finally:
+                close = getattr(iterator, "aclose", None)
+                if callable(close):
+                    await close()
+
+        asyncio.run(drain())
+    else:
+        iterator = iter(value)
+        try:
+            for item in iterator:
+                send_item(item)
+        finally:
+            close = getattr(iterator, "close", None)
+            if callable(close):
+                close()
+    connection.send_bytes(_isolated_message(_IPC_STATUS_END))
+
+
+async def _awaited(value: Any) -> Any:
+    return await value
 
 
 def _isolated_worker(
@@ -211,6 +315,9 @@ def _isolated_worker(
             if callable(member)
             else member
         )
+        if invocation.stream_limits is not None:
+            _send_stream(connection, value, raw=invocation.raw, **invocation.stream_limits)
+            return
         value = asyncio.run(_resolve_result(value))
         payload = encode_bff_result(
             value,
