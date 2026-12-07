@@ -18,6 +18,11 @@ from typing import Any, Callable
 HYBRID_GROUP = "X25519MLKEM768"
 _MINIMUM_UVICORN = "0.47"
 _PROXY_HINT = "see docs/production-deployment.md"
+# OpenSSL's SSL_OP_ALLOW_NO_DHE_KEX: when set, a resumed session may skip the
+# key exchange. The ssl module doesn't name it.
+_ALLOW_NO_DHE_KEX = 0x400
+_CLASSIC_FIRST = "x25519:" + HYBRID_GROUP
+_CLASSIC_ONLY = "x25519"
 
 
 def _uvicorn_has_context_factory() -> bool:
@@ -49,9 +54,101 @@ def _check_environment(mode: str) -> None:
         )
 
 
+def _has_group_api() -> bool:
+    return hasattr(ssl.SSLContext, "set_groups") and hasattr(ssl.SSLObject, "group")
+
+
+def _handshake(server: ssl.SSLContext, client_groups: str) -> str | None:
+    """Negotiate in memory against ``server``; the group, or None if refused."""
+    client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    client.check_hostname = False
+    client.verify_mode = ssl.CERT_NONE
+    client.set_groups(client_groups)
+    server_in, server_out, client_in, client_out = (ssl.MemoryBIO() for _ in range(4))
+    server_side = server.wrap_bio(server_in, server_out, server_side=True)
+    client_side = client.wrap_bio(client_in, client_out)
+    try:
+        for _ in range(8):
+            for side, outgoing, peer in (
+                (client_side, client_out, server_in),
+                (server_side, server_out, client_in),
+            ):
+                try:
+                    side.do_handshake()
+                except ssl.SSLWantReadError:
+                    pass
+                data = outgoing.read()
+                if data:
+                    peer.write(data)
+    except ssl.SSLError:
+        return None
+    return client_side.group()
+
+
+def _verify(context: ssl.SSLContext, mode: str) -> None:
+    """Prove with test handshakes that the context does what the mode promises."""
+    try:
+        group = _handshake(context, _CLASSIC_FIRST)
+    except ssl.SSLError as error:
+        raise ValueError(
+            f"PYTINCTURE_TLS_HYBRID={mode}: this OpenSSL ({ssl.OPENSSL_VERSION}) does not "
+            f"offer {HYBRID_GROUP} ({error})"
+        ) from None
+    if group != HYBRID_GROUP:
+        raise ValueError(
+            f"PYTINCTURE_TLS_HYBRID={mode}: a test handshake from a client offering "
+            f"{_CLASSIC_FIRST} negotiated {group or 'nothing'}, not {HYBRID_GROUP}; "
+            "check the system's OpenSSL configuration or crypto policy for the group order"
+        )
+    if mode == "require":
+        refused = _handshake(context, _CLASSIC_ONLY)
+        if refused is not None:
+            raise ValueError(
+                "PYTINCTURE_TLS_HYBRID=require: a test handshake from a client offering "
+                f"only {_CLASSIC_ONLY} was accepted with {refused}"
+            )
+
+
 def _adjust(context: ssl.SSLContext, mode: str) -> ssl.SSLContext:
-    """Apply the mode to a server context built the usual way."""
+    """Apply the mode to a server context built the usual way, then verify it.
+
+    ``prefer`` keeps OpenSSL's default group order, which already puts the
+    hybrid group first; an explicit list can lose that. Without Python 3.15's
+    group API (3.13 and 3.14) it can't be checked, and the context is unchanged.
+    """
+    if not _has_group_api():
+        if mode == "require":
+            raise ValueError(
+                "PYTINCTURE_TLS_HYBRID=require needs Python 3.15 or later on PyTincture's "
+                f"own listener ({_PROXY_HINT})"
+            )
+        return context
+    if mode == "require":
+        try:
+            context.set_groups(HYBRID_GROUP)
+        except ssl.SSLError as error:
+            raise ValueError(
+                f"PYTINCTURE_TLS_HYBRID=require: this OpenSSL ({ssl.OPENSSL_VERSION}) does "
+                f"not offer {HYBRID_GROUP} ({error})"
+            ) from None
+        context.minimum_version = ssl.TLSVersion.TLSv1_3
+        context.options &= ~_ALLOW_NO_DHE_KEX
+    _verify(context, mode)
     return context
+
+
+def _preflight(
+    mode: str,
+    certfile: str | os.PathLike[str],
+    keyfile: str | os.PathLike[str] | None,
+    keyfile_password: str | None,
+) -> None:
+    """Build and verify a context from the files now, before Uvicorn binds."""
+    if not _has_group_api():
+        return
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(certfile, keyfile, keyfile_password)
+    _adjust(context, mode)
 
 
 def _context_factory(mode: str) -> Callable[[Any, Callable[[], ssl.SSLContext]], ssl.SSLContext]:
@@ -94,5 +191,6 @@ def uvicorn_tls_options(
             f"proxy, set the mode on the proxy instead ({_PROXY_HINT})"
         )
     _check_environment(mode)
+    _preflight(mode, certfile, keyfile, keyfile_password)
     options["ssl_context_factory"] = _context_factory(mode)
     return options

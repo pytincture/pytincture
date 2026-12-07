@@ -122,7 +122,7 @@ None.
 - Needs: nothing.
 - Done 2026-12-07: `pytest tests/test_tls.py` on 3.13.15 → 14 passed. That covers unset (empty, the two files, and the password forwarded), the mode read from the environment, each D-7 error with its exact text, the installed Uvicorn having the hook, `main()` passing the factory to `uvicorn.run`, and `launch_service` raising before any process starts. Likely failure 1: a real `launch_service` with `prefer` and a self-signed certificate served HTTPS on 127.0.0.1:18443, and `openssl s_client -groups X25519MLKEM768` negotiated `X25519MLKEM768` over TLSv1.3 (OpenSSL's default order, the factory still a no-op). Full suite: 1545 passed, 1 skipped. The release inspection (`build`, `normalize_sdist`, `inspect_release_artifacts.py`) passes.
 
-### [ ] S-2: The context factory and its handshake check
+### [x] S-2: The context factory and its handshake check
 - Files: `pytincture/tls.py`, `tests/test_tls.py`.
 - Interfaces: the factory's signature is `(config, default_factory) ->
   ssl.SSLContext`. It calls `default_factory()`, adjusts that context as in D-3 and
@@ -141,6 +141,7 @@ None.
     handshake check;
   - the full suite passes on 3.13 and 3.15.
 - Needs: S-1.
+- Done 2026-12-07: `pytest tests/test_tls.py` on 3.15.2 / OpenSSL 4.0.3 → 19 passed, 1 skipped (the 3.13 path). On 3.13.15 → 15 passed, 5 skipped (the 3.15 tests). The real servers behave as listed: `prefer` gives `X25519MLKEM768` to the classic-first client and `x25519` to the classic-only one; `require` refuses the classic-only and TLS 1.2 clients; `options & 0x400 == 0`, even when set beforehand. A faked classic-first policy fails with the D-5 message. Against the S-1 placeholder, 4 of the 5 3.15 tests fail; the `prefer` server test passes on both, because OpenSSL's default already picks the hybrid group (D-3). Full suite: 1546 passed, 6 skipped on 3.13; 1550 passed, 2 skipped on 3.15. A real `launch_service` with `require` on 3.15: `openssl s_client -groups X25519MLKEM768` negotiates it over TLSv1.3, and `-groups x25519` and `-tls1_2` are refused (0 bytes read, `Cipher is (NONE)`).
 
 ### [ ] S-3: Contracts and docs
 - Files:
@@ -180,3 +181,6 @@ None.
 
 ## Decided while building
 - **D-8: The Python version is read through `tls._python_version()`, so tests can fake it.** Patching `sys.version_info` breaks pytest itself. Unknown values are normalised in `PytinctureConfig`: blank means unset, and case is ignored (`Prefer` → `prefer`). Cost if wrong: none.
+- **D-9: The early check is `tls._preflight(mode, certfile, keyfile, password)`.** It loads the files into a plain server context and runs `_adjust` on it, so a missing file or a failed handshake check stops `launch_service` in the parent. On 3.13/3.14 it does nothing. The S-1 tests stub it, since they use made-up file names and CI runs them on 3.15 too. Cost if wrong: none.
+- **D-10: `_adjust` checks for the group API itself (`set_groups` and `SSLObject.group`), not the version.** Under `require` without it, it raises instead of silently serving classic TLS. `_check_environment` already stops that case first, so this only guards the factory being used directly. Cost if wrong: none.
+- **D-11: Scripts calling `launch_service` on Python 3.14+ need `if __name__ == "__main__":`.** The child starts with `forkserver` there, and that is the case without this change too. Found while checking; S-3 mentions it in the production deployment section. Cost if wrong: none.
