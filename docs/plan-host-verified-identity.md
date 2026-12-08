@@ -121,7 +121,8 @@ Must not change: standalone apps (`create_app` with no microapp host), the brows
 
 ## Open questions
 
-Both are asked on #443 (see the comment linked in "Decided while building" once posted).
+Both asked on #443 on 2026-12-08:
+https://github.com/pytincture/pytincture/issues/443#issuecomment-7525455598
 
 - **Q-1 (Stephen):** Is D-9 (settings supplied at install, or in the approved record) what he
   meant by "approved app settings"? S-4 builds it that way. If not, only S-4's settings part
