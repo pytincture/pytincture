@@ -28,6 +28,10 @@ set when a release is published.
   top-level modules are standard-library names or `pytincture` (#430).
 - Support Python 3.15 alongside 3.13 and 3.14, and run the unit tests on it
   in CI. The browser runtime stays on Pyodide's Python 3.13 (#431).
+- Add `PYTINCTURE_TLS_HYBRID=prefer|require` for hybrid post-quantum TLS
+  (`X25519MLKEM768`) when PyTincture serves HTTPS itself. Unset changes
+  nothing. `require` needs Python 3.15. Apps that run Uvicorn themselves get the
+  same with `pytincture.tls.uvicorn_tls_options()` (#432).
 - Send an expired browser session to the application login page when the page
   URL has a query or fragment, and when a replay-proof refill is what finds the
   session expired (#425).
