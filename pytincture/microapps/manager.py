@@ -423,7 +423,8 @@ class LiveMicroappManager:
                 pass_fds=(listener.fileno(),))
             payload = {"site": str(directory / "site"), "config": worker_config,
                        "distribution": release["distribution"], "version": release["version"],
-                       "token": token, "socket": listener.fileno(), "sandboxed": self.sandbox}
+                       "token": token, "socket": listener.fileno(), "sandboxed": self.sandbox,
+                       "app_id": release["id"], "release_id": release["release"]}
             process.stdin.write(json.dumps(payload).encode())
             await process.stdin.drain()
             process.stdin.close()

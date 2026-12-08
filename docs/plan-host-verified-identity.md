@@ -134,7 +134,7 @@ https://github.com/pytincture/pytincture/issues/443#issuecomment-7525455598
 
 ## Steps
 
-### [ ] S-1: Workers accept a host-asserted identity
+### [x] S-1: Workers accept a host-asserted identity
 - Files:
   - `pytincture/microapps/worker.py`: factor out `private()` as
     `private_app(app, token, app_id, release_id)`.
@@ -158,6 +158,9 @@ https://github.com/pytincture/pytincture/issues/443#issuecomment-7525455598
     needs CSRF.
   - Each test fails on the old code.
 - Needs: nothing.
+- Done 2026-12-08: `tests/test_host_asserted_identity.py` 16 passed, 5 runs in a row. With the old
+  `app.py`, 5 fail. The rest test `private_app`, which the old worker didn't have. Full suite 1645
+  passed. The policy check runs through a real `BFF_POLICY_HOOK_PATH` hook.
 
 ### [ ] S-2: The host verifies the session, checks CSRF and forwards the identity
 - Files:

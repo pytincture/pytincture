@@ -2495,9 +2495,22 @@ async def require_auth(request: Request):
     return user
 
 
+def _asserted_user(request: Request) -> dict | None:
+    """The identity a live microapp host verified, set only by the worker's private wrapper.
+
+    It is a scope key, which no client can set; ``pytincture.microapps.worker``
+    sets it only after checking the host's per-worker token.
+    """
+    user = request.scope.get("pytincture.asserted_user")
+    return user if isinstance(user, dict) else None
+
+
 async def _resolve_auth(request: Request):
     """Resolve the authentication hook, including synchronous test/app overrides."""
 
+    asserted = _asserted_user(request)
+    if asserted is not None:
+        return asserted
     user = require_auth(request)
     if inspect.isawaitable(user):
         user = await user
@@ -2525,6 +2538,8 @@ def _request_origin(request: Request) -> str:
 def _validate_csrf(request: Request, user: Any) -> None:
     if request.scope.get("pytincture.mcp_user") is not None or request.scope.get("pytincture.bff_api_token"):
         return
+    if _asserted_user(request) is not None:
+        return  # The live microapp host checked CSRF before forwarding.
     if request.method in {"GET", "HEAD", "OPTIONS"}:
         return
     if not isinstance(user, dict) or user.get("is_authenticated") is not True:
@@ -2585,6 +2600,8 @@ def _validate_bff_browser_request(request: Request) -> None:
     clients commonly send neither header and remain supported, but supplying
     either header opts the request into strict browser validation.
     """
+    if _asserted_user(request) is not None:
+        return  # The live microapp host checked the browser request before forwarding.
     is_read_only = request.method in {"GET", "HEAD", "OPTIONS"}
     if not is_read_only:
         content_type = request.headers.get("content-type", "").partition(";")[0]
