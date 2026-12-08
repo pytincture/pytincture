@@ -117,6 +117,7 @@
       "pytincture/microapps/object_store.py",
       "pytincture/microapps/snapshot.py",
       "pytincture/microapps/worker.py",
+      "pytincture/microapps/worker_config.py",
       "pytincture/packaged_apps.py",
       "pytincture/prebuild.py",
       "{dist-info}/METADATA",
@@ -253,6 +254,7 @@
       "pytincture/microapps/object_store.py",
       "pytincture/microapps/snapshot.py",
       "pytincture/microapps/worker.py",
+      "pytincture/microapps/worker_config.py",
       "pytincture/packaged_apps.py",
       "pytincture/prebuild.py",
       "setup.cfg"
