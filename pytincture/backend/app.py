@@ -2495,20 +2495,31 @@ async def require_auth(request: Request):
     return user
 
 
-async def verify_microapp_identity(request: Request) -> dict | None:
-    """The signed-in user for a live microapp BFF call, or None, checked as a BFF call is.
+async def verify_microapp_identity(request: Request, application: str) -> dict | None:
+    """The verified caller of a live microapp BFF call, or None, checked as a BFF call is.
 
-    Runs inside ``with_session``. Expiry, revocation and the session checks are
-    those of ``require_auth``. For a signed-in user, the browser-request and
-    CSRF checks also run here, because the worker skips them for a forwarded
-    identity (docs/plan-host-verified-identity.md, D-3).
+    Returns ``{"auth": "session" | "api_token", "user": ..., "token": ...}``.
+    Runs inside ``with_session``.
+    - A bearer token is checked here, as ``_authenticate_bff_api_token`` checks it.
+    - Otherwise the session: expiry, revocation and the checks of ``require_auth``.
+    - For either, the browser-request and CSRF checks also run here, because the
+      worker skips them for a forwarded identity (docs/plan-host-verified-identity.md, D-3).
     """
+    if request.headers.get("authorization", "").partition(" ")[0].lower() == "bearer":
+        user = await _authenticate_bff_api_token(request, application)
+        _validate_bff_browser_request(request)
+        token: dict[str, Any] = {"scope": request.scope.get("pytincture.bff_api_token_scope")}
+        client = request.scope.get("pytincture.api_client")
+        if client is not None:
+            # Only what the worker's method check needs, never the secret hash.
+            token["api_client"] = {name: client[name] for name in ("client_id", "application", "grants")}
+        return {"auth": "api_token", "user": user, "token": token}
     user = await _resolve_auth(request)
     if not isinstance(user, dict) or user.get("is_authenticated") is not True:
         return None
     _validate_bff_browser_request(request)
     _validate_csrf(request, user)
-    return user
+    return {"auth": "session", "user": user}
 
 
 def _asserted_user(request: Request) -> dict | None:
@@ -3184,6 +3195,11 @@ def _validate_bff_replay_token(request: Request, user: Any) -> None:
     if request.scope.get("pytincture.mcp_user") is not None or request.scope.get("pytincture.bff_api_token"):
         return
     if not ENABLE_BFF_REPLAY_TOKENS:
+        return
+    if _asserted_user(request) is not None:
+        # Live microapp routes don't support request proofs: /_pytincture/state
+        # isn't proxied, so their stubs never get tokens, and every signed-in
+        # call was refused with 409. Off for them until that is built (#443, Q-2).
         return
     session_id = _bff_replay_subject(request, user)
     if session_id is None:

@@ -190,7 +190,7 @@ https://github.com/pytincture/pytincture/issues/443#issuecomment-7525455598
   `host.py`, the sliding, expiry and revocation tests fail. The other six also pass on the old code
   while workers still hold the key, and S-5 reruns them after S-4. Full suite 1654 passed.
 
-### [ ] S-3: The host checks API tokens, and replay is settled
+### [x] S-3: The host checks API tokens, and replay is settled
 - Files: `host.py`, `app.py` (share the `_authenticate_bff_api_token` rules), and the S-2 tests.
 - Interfaces: identity `auth: "api_token"` and `token_scope` (D-4, D-7).
 - Values: a bad or expired token gives 401 from the host. A token for another application gives
@@ -202,6 +202,8 @@ https://github.com/pytincture/pytincture/issues/443#issuecomment-7525455598
   - Replay: a test with `ENABLE_BFF_REPLAY_TOKENS=true` shows whether a live call works today. The
     finding goes in "Decided while building", and the matching behaviour from Q-2 is built.
 - Needs: S-2.
+- Done 2026-12-08: `tests/test_live_microapp_identity.py` 13 passed, 5 runs in a row. With the
+  S-2 code, the four new tests fail. Full suite 1658 passed. Replay finding in D-15.
 
 ### [ ] S-4: Workers start without the platform's secrets
 - Files:
@@ -281,3 +283,16 @@ https://github.com/pytincture/pytincture/issues/443#issuecomment-7525455598
   that many claims is a configuration problem, and a partial identity would be wrong.
 - **D-14: The host returns its check failures as JSON `{"detail": ...}` with the backend's
   status,** so a microapp sees the same 401, 403 and 415 responses as a standalone BFF call.
+
+- **D-15: Replay finding (Q-2): live routes have never supported request proofs.** With
+  `ENABLE_BFF_REPLAY_TOKENS=true`, every signed-in live call was refused with 409 before this branch.
+  The microapp stubs never get tokens, because `/_pytincture/state` isn't proxied. So, as Q-2 said
+  for this case, workers don't ask for proofs from a host-verified caller
+  (`_validate_bff_replay_token` returns early). The docs say so in S-6. Cost if wrong: a deployment
+  relying on replay protection gets none on live routes, where today it gets no working calls. If
+  Stephen wants replay there, the host proxies `/_pytincture/state` and consumes the proofs.
+- **D-16: The identity for an API token carries `token.scope`, and for a client-credentials token
+  `token.api_client` with only `client_id`, `application` and `grants`,** never the secret hash or
+  revision. The worker sets the same scope keys `_authenticate_bff_api_token` sets, so classcall's
+  scope and grant checks run unchanged. (D-4 named a flat `token_scope` field. This nests it so
+  the client's grants travel too.)

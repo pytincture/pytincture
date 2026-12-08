@@ -69,14 +69,16 @@ def create_microapp_host(base_app, manager, *, authorize, authorize_install=None
 
     backend = getattr(getattr(base_app, "state", None), "pytincture_backend", None)
 
-    async def verified(scope):
+    async def verified(scope, application):
+        """``{"auth", "user", "token"}`` for the caller, or None."""
         if identify is not None:
             result = identify(scope)
-            return await result if inspect.isawaitable(result) else result
+            user = await result if inspect.isawaitable(result) else result
+            return {"auth": "session", "user": user} if isinstance(user, dict) else None
         if backend is None:
             return None
         from starlette.requests import Request
-        return await backend.verify_microapp_identity(Request(scope))
+        return await backend.verify_microapp_identity(Request(scope), application)
 
     async def allowed(scope, app_id):
         result = authorize(scope, app_id)
@@ -267,7 +269,7 @@ def create_microapp_host(base_app, manager, *, authorize, authorize_install=None
     async def proxy(scope, receive, send, worker, key, parts, root, prefix, app_id):
         from starlette.exceptions import HTTPException
         try:
-            user = await verified(scope)
+            caller = await verified(scope, parts[3])
         except HTTPException as exc:
             await JSONResponse({"detail": exc.detail}, status_code=exc.status_code)(scope, receive, send)
             return
@@ -293,8 +295,8 @@ def create_microapp_host(base_app, manager, *, authorize, authorize_install=None
         headers = [(k, v) for k, v in scope["headers"]
                    if k.lower() not in _HOP and k.lower() not in _CREDENTIALS
                    and not k.lower().startswith((b"x-pytincture-", b"x-forwarded-"))]
-        if isinstance(user, dict):
-            identity = json.dumps({"app": app_id, "release": parts[1], "auth": "session", "user": user},
+        if caller is not None:
+            identity = json.dumps({"app": app_id, "release": parts[1], **caller},
                                   separators=(",", ":"), allow_nan=False).encode()
             if len(identity) > _IDENTITY_MAX_BYTES:
                 await Response(status_code=431)(scope, receive, send)

@@ -13,6 +13,7 @@ import httpx
 import pytest
 
 from pytincture import PytinctureConfig, create_app
+from pytincture.api_clients import create_client
 from pytincture.backend.sandbox import landlock_abi
 from pytincture.microapps import BrowserArtifact, LiveMicroappManager, create_microapp_host
 from pytincture.packaged_apps import build_app_manifest
@@ -21,7 +22,7 @@ from test_live_microapps import wheel
 EMAIL = "person@example.com"
 
 WHO = '''
-from pytincture.dataclass import backend_for_frontend, bff_stream
+from pytincture.dataclass import backend_for_frontend, bff_external, bff_stream
 from pytincture.microapps import platform_permissions
 
 @backend_for_frontend
@@ -36,6 +37,14 @@ class Who:
 
     def save(self, value):
         return {"saved": value}
+
+    @bff_external
+    def ext_me(self):
+        return self.me()
+
+    @bff_external
+    def ext_other(self):
+        return "other"
 
     @bff_stream()
     def stream_me(self):
@@ -57,13 +66,13 @@ def who_artifacts(tmp_path):
 
 
 @asynccontextmanager
-async def signed_in_host(tmp_path, *, sandbox=False, authorize=None, permissions=None):
+async def signed_in_host(tmp_path, *, sandbox=False, authorize=None, permissions=None, **options):
     """A real host with dev-email login, the who microapp installed, and a signed-in client."""
     backend, browser = who_artifacts(tmp_path)
     config = PytinctureConfig(modules_path=str(tmp_path / "who-source"),
                               enable_user_login=True, enable_dev_email_login=True,
                               session_secret=secrets.token_urlsafe(32),
-                              environment={"ALLOWED_EMAILS": EMAIL})
+                              environment={"ALLOWED_EMAILS": EMAIL}, **options)
     base = create_app(config)
     manager = LiveMicroappManager(tmp_path / "store", config, sandbox=sandbox)
     host = create_microapp_host(base, manager, authorize=authorize or (lambda scope, app: True),
@@ -172,4 +181,72 @@ def test_a_client_supplied_identity_is_ignored(tmp_path):
             response = await client.post(bff(item, "me"), json=CALL,
                                          headers={"x-pytincture-identity": forged})
             assert response.status_code == 401
+    run(exercise())
+
+
+async def session_token(client, csrf, scope):
+    response = await client.post("/who/auth/bff-token", json={"scope": scope}, headers={"X-CSRF-Token": csrf})
+    assert response.status_code == 200, response.text
+    return response.json()["access_token"]
+
+
+def bearer(token):
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_a_session_token_reaches_the_worker_with_its_scope_limits(tmp_path):
+    async def exercise():
+        async with signed_in_host(tmp_path, enable_bff_api_tokens=True) as (client, item, csrf, _, _m):
+            session = await session_token(client, csrf, "session")
+            external = await session_token(client, csrf, "external")
+            client.cookies.clear()
+            response = await client.post(bff(item, "me"), json=CALL, headers=bearer(session))
+            assert response.status_code == 200, response.text
+            assert response.json()["email"] == EMAIL
+            # An external-scope token reaches only @bff_external methods, as on a standalone app.
+            assert (await client.post(bff(item, "me"), json=CALL, headers=bearer(external))).status_code == 403
+            response = await client.post(bff(item, "ext_me"), json=CALL, headers=bearer(external))
+            assert response.status_code == 200, response.text
+            assert response.json()["email"] == EMAIL
+    run(exercise())
+
+
+def test_a_client_credentials_token_keeps_its_grants(tmp_path):
+    registry = str(tmp_path / "clients.sqlite3")
+    credentials = create_client(registry, "who", [{"module": "people", "class": "Who", "methods": ["ext_me"]}],
+                                client_id="integration")
+
+    async def exercise():
+        async with signed_in_host(tmp_path, enable_bff_api_tokens=True,
+                                  bff_api_client_registry=registry) as (client, item, _csrf, _, _m):
+            client.cookies.clear()
+            issued = await client.post("/who/auth/client-token", json={
+                "grant_type": "client_credentials", "client_id": "integration",
+                "client_secret": credentials["client_secret"]})
+            assert issued.status_code == 200, issued.text
+            token = issued.json()["access_token"]
+            assert (await client.post(bff(item, "ext_me"), json=CALL, headers=bearer(token))).status_code == 200
+            assert (await client.post(bff(item, "ext_other"), json=CALL, headers=bearer(token))).status_code == 403
+            assert (await client.post(bff(item, "me"), json=CALL, headers=bearer(token))).status_code == 403
+    run(exercise())
+
+
+def test_a_bad_token_stops_at_the_host(tmp_path):
+    async def exercise():
+        async with signed_in_host(tmp_path, enable_bff_api_tokens=True) as (client, item, csrf, backend, _m):
+            token = await session_token(client, csrf, "session")
+            client.cookies.clear()
+            assert (await client.post(bff(item, "me"), json=CALL, headers=bearer(token + "x"))).status_code == 401
+            other = backend._bff_api_token_serializer().dumps({
+                "version": 1, "application": "other", "scope": "session", "session": {}})
+            assert (await client.post(bff(item, "me"), json=CALL, headers=bearer(other))).status_code == 403
+    run(exercise())
+
+
+def test_a_live_call_works_with_replay_tokens_on(tmp_path):
+    # Live routes don't support request proofs (plan Q-2, D-15): workers don't ask for them.
+    async def exercise():
+        async with signed_in_host(tmp_path, enable_bff_replay_tokens=True) as (client, item, csrf, _, _m):
+            response = await client.post(bff(item, "me"), json=CALL, headers={"X-CSRF-Token": csrf})
+            assert response.status_code == 200, response.text
     run(exercise())

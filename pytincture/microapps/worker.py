@@ -45,6 +45,14 @@ def private_app(app, token, app_id, release_id):
                     await _refuse(send, 403)
                     return
                 scope["pytincture.asserted_user"] = claims["user"]
+                if claims.get("auth") == "api_token":
+                    # The host checked the bearer token; keep its limits here.
+                    token_info = claims.get("token") if isinstance(claims.get("token"), dict) else {}
+                    scope["pytincture.bff_api_token"] = True
+                    if token_info.get("scope") is not None:
+                        scope["pytincture.bff_api_token_scope"] = token_info["scope"]
+                    if isinstance(token_info.get("api_client"), dict):
+                        scope["pytincture.api_client"] = token_info["api_client"]
             granted = headers.get(b"x-pytincture-permissions")
             if granted is not None:
                 scope["pytincture.platform_permissions"] = json.loads(granted)
