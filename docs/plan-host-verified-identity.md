@@ -229,7 +229,7 @@ https://github.com/pytincture/pytincture/issues/443#issuecomment-7525455598
   tests fail too. The capture test passes there, because the header stripping is S-2's. Full suite
   1675 passed.
 
-### [ ] S-5: Acceptance through an installed microapp
+### [x] S-5: Acceptance through an installed microapp
 - Files: `tests/test_live_microapps.py`.
 - Check: the full list from Stephen's comment, through the versioned BFF route of an installed
   sandboxed microapp:
@@ -241,6 +241,11 @@ https://github.com/pytincture/pytincture/issues/443#issuecomment-7525455598
   4. `uv run --frozen python -m pytest -q -p no:cacheprovider` passes, including the standalone
      login and BFF tests, and the new tests pass five times in a row.
 - Needs: S-1 to S-4.
+- Done 2026-12-08: `test_acceptance_a_sandboxed_microapp_gets_the_verified_user_and_no_secrets`
+  in `tests/test_live_microapps.py`, with the rejection cases in `test_live_microapp_identity.py`
+  and the secret checks in `test_live_microapp_worker_secrets.py`: 83 passed, 5 runs in a row. On
+  #441's code it fails, because the worker reads the browser's own cookie (200, now 401). Full
+  suite 1676 passed.
 
 ### [ ] S-6: Docs and changelog
 - Files: `docs/live-microapps.md`, `docs/environment-microapps.md`, `docs/authentication.md`,

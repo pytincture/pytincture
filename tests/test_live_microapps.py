@@ -2,13 +2,16 @@ import asyncio
 import csv
 import hashlib
 import io
+import json
 from pathlib import Path
+import secrets
 import zipfile
 
 import httpx
 import pytest
 
 from pytincture import PytinctureConfig, create_app
+from pytincture.backend.sandbox import landlock_abi
 from pytincture.microapps import BrowserArtifact, LiveMicroappManager, WheelArtifact, create_microapp_host
 from pytincture.packaged_apps import build_app_manifest
 
@@ -821,4 +824,53 @@ def test_without_landlock_start_names_the_opt_out(tmp_path, monkeypatch):
         unconfined = LiveMicroappManager(tmp_path / "store", PytinctureConfig(), sandbox=False)
         await unconfined.start()
         await unconfined.close()
+    asyncio.run(exercise())
+
+
+@pytest.mark.skipif(not landlock_abi(), reason="sandboxed microapps need Landlock")
+def test_acceptance_a_sandboxed_microapp_gets_the_verified_user_and_no_secrets(tmp_path):
+    """#443 acceptance, through the versioned BFF route of an installed sandboxed microapp.
+
+    The rejection cases are in test_live_microapp_identity.py, and the secret
+    checks in test_live_microapp_worker_secrets.py; this runs the whole path once.
+    """
+    from test_live_microapp_identity import CALL, EMAIL, bff, signed_in_host
+
+    session_secret = secrets.token_urlsafe(32)
+    granted = {"orders": ["read"]}
+
+    async def exercise():
+        async with signed_in_host(tmp_path, sandbox=True, session_secret=session_secret,
+                                  permissions=lambda scope, app: granted) as (client, item, csrf, _, manager):
+            headers = {"X-CSRF-Token": csrf}
+            ordinary = await client.post(bff(item, "me"), json=CALL, headers=headers)
+            assert ordinary.status_code == 200, ordinary.text
+            assert ordinary.json() == {"email": EMAIL, "roles": [], "permissions": granted}
+            streamed = await client.post(bff(item, "stream_me"), json=CALL, headers=headers)
+            assert streamed.status_code == 200 and EMAIL in streamed.text
+
+            (worker,) = manager._workers.values()
+            route = item["bff_base"].split("/backend", 1)[1] + "/classcall/people.py/Who/me"
+            forged = json.dumps({"app": "who", "release": item["release"], "auth": "session",
+                                  "user": {"email": EMAIL, "is_authenticated": True, "application": "who"}})
+            async with httpx.AsyncClient(trust_env=False) as direct:
+                response = await direct.post(worker["url"] + route, json=CALL,
+                                             headers={"x-pytincture-identity": forged})
+                assert response.status_code == 404
+                # Even with its token and the browser's own cookie, the worker can't read the
+                # platform session: it doesn't hold the key.
+                cookie = "; ".join(f"{name}={value}" for name, value in client.cookies.items())
+                response = await direct.post(worker["url"] + route, json=CALL, headers={
+                    "x-pytincture-worker": worker["token"], "cookie": cookie, "X-CSRF-Token": csrf})
+                assert response.status_code == 401
+
+            # A restarted worker gets a new random key; the browser session lives at the host.
+            await manager.close()
+            await manager.start()
+            again = await client.post(bff(item, "me"), json=CALL, headers=headers)
+            assert again.status_code == 200, again.text
+            assert again.json()["email"] == EMAIL
+            (worker,) = manager._workers.values()
+            environ = Path(f"/proc/{worker['process'].pid}/environ").read_bytes()
+            assert session_secret.encode() not in environ
     asyncio.run(exercise())
