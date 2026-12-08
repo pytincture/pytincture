@@ -1,6 +1,6 @@
 # Hybrid post-quantum TLS behind a proxy (#433)
 
-Status: approved 2026-12-08
+Status: approved 2026-12-08 (S-6 added and approved the same day)
 
 Deployments that terminate TLS in front of PyTincture get a tested way to turn on
 hybrid post-quantum key exchange (X25519MLKEM768). An ALB can `prefer` it by
@@ -120,16 +120,21 @@ Facts from AWS's documentation (read 2026-12-08):
 
 ## Open questions
 
-None block building. One question for Stephen, to raise on the PR: is a
-CloudFormation template the format the team wants, rather than Terraform or
-CDK? The Lambda recipe's precedent is CloudFormation (D-8).
+None block building. Two questions for Stephen, to raise on the PR:
+- **Q-1:** is CloudFormation the format the team wants, rather than Terraform
+  or CDK? The Lambda recipe's precedent is CloudFormation (D-8).
+- **Q-2:** S-6 (D-13) is a proposal: Nginx also handles the HTTP redirect,
+  HSTS and `server_name`, so the recipe passes the production edge audit on
+  its own. Does he want that, or the edge left at 443 only, with the redirect
+  and HSTS handled elsewhere?
 
 ## Steps
 
 ### [x] S-1: Nginx image and configs for both modes
-- Files: `deploy/pq-tls-nginx/Containerfile`, `nginx/templates/pytincture.conf.template`,
-  `nginx/proxy.inc` (the `location` block, copied from
-  `production-deployment.md:221`), `entrypoint.sh`.
+- Files: `deploy/pq-tls-nginx/Containerfile`, `nginx/templates/default.conf.template`
+  and `entrypoint.d/05-pq-tls.envsh`. The `location` block copied from
+  `production-deployment.md:221` started out as `nginx/proxy.inc` and moved
+  inline in S-6.
 - Interfaces:
   - Environment: `PQ_TLS_MODE` (`require` | `prefer`, default `require`),
     `PROXY_PROTOCOL` (`on` | `off`, default `on`), `TRUSTED_PROXY_CIDR`
@@ -251,7 +256,7 @@ CDK? The Lambda recipe's precedent is CloudFormation (D-8).
   ciphers it would drop were compared, and only `FS-1-2-Res-2019-08` drops
   any; that row lists them.
 
-### [ ] S-5: Link it in
+### [x] S-5: Link it in
 - Files: `deploy/pq-tls-nginx/README.md`, `docs/production-deployment.md`
   (one paragraph under "Reverse proxy" linking both READMEs), and
   `CHANGELOG.md`.
@@ -263,6 +268,31 @@ CDK? The Lambda recipe's precedent is CloudFormation (D-8).
 - Check: the links resolve (`grep` each relative path, and the files exist),
   and the full test suite still passes.
 - Needs: S-1 to S-4.
+- Done 2026-12-08: every relative link in the three files resolves, and the
+  full suite gives 1544 passed.
+
+### [x] S-6: Pass the production edge audit (proposal for Stephen, D-13)
+- Files: the S-1 template and entrypoint, `template.yaml`, `pq-tls.guard`,
+  `tests/test_pq_tls_template.py`, `check.sh` and `check/haproxy.cfg`.
+- Interfaces:
+  - New settings: `SERVER_NAME` (required; the template takes it from
+    `CanonicalOrigin`'s host) and `HSTS_HEADER` (default `max-age=31536000`).
+    The image listens on 80 and 443.
+  - The template adds `HttpListener` and `HttpTargetGroup` (TCP 80, proxy
+    protocol, TCP health check), and opens 80 in both security groups.
+- Values:
+  - Port 80 only answers `301 https://SERVER_NAME$request_uri`.
+  - The `location` block is inline in the HTTPS server, because
+    `audit_production_edge.py` parses one file and follows no `include`.
+- Check:
+  - `check.sh all` runs 20 checks (10 per mode), 6 times in a row, all
+    passing. The checks include the redirect, the HSTS header, and the audit's
+    `_nginx_proxy_checks` on the rendered config.
+  - The validator and `pytest tests/test_pq_tls_template.py` give 8 passed. A
+    mutation of a single resource fails its own rule.
+  - A bad `SERVER_NAME` or `HSTS_HEADER` stops the container with a message.
+- Needs: S-1 to S-3.
+- Done 2026-12-08: as above, and the full suite gives 1544 passed.
 
 ## Likely failures
 
@@ -328,3 +358,18 @@ CDK? The Lambda recipe's precedent is CloudFormation (D-8).
     and CNSA policies have no drop-in PQ policy.
   
   Cost if wrong: the same as D-7, and rollback is one command.
+- **D-13: Nginx also covers the production edge audit (S-6), as a proposal
+  for Stephen (Q-2).** Without it, `scripts/audit_production_edge.py` fails
+  this recipe, for three reasons: no `server_name`, the `location` block in an
+  `include`, and no HTTP redirect or HSTS at the TLS edge. The user chose to
+  add it and put it to Stephen. Cost if wrong: a second listener and two
+  settings that a team that handles HTTP elsewhere could take out. (user)
+- **D-14: check.sh runs the audit's config checks, not the whole audit.** The
+  full audit needs a public hostname and a canonical probe route that the
+  minimal check app doesn't have. The redirect and HSTS are checked live
+  instead. Cost if wrong: the audit's other checks first run at deployment,
+  as they do for any edge.
+- **D-15: check.sh waits for readiness with `curl --fail`.** Without it, a 502
+  from Nginx counted as ready while PyTincture was still starting, and the
+  first handshake check failed now and then (seen once in about eight runs,
+  with "HTTP/1.1 502"). Cost if wrong: none.

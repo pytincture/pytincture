@@ -239,6 +239,13 @@ timeout slightly above `BFF_STREAM_MAX_SECONDS`. Do not forward arbitrary
 client-supplied `X-Forwarded-*` values. Pytincture accepts a caller request ID
 only when it contains 1–128 letters, digits, `.`, `_`, `:`, or `-`.
 
+For hybrid post-quantum TLS (X25519MLKEM768) at the edge, see
+[`deploy/pq-tls-alb`](../deploy/pq-tls-alb/README.md), which covers `prefer` by
+switching an ALB's security policy. For `require`, see
+[`deploy/pq-tls-nginx`](../deploy/pq-tls-nginx/README.md), with an NLB in TCP
+mode and Nginx linked against OpenSSL 3.5+ in the same ECS task, using the
+location block above.
+
 ## Health and monitoring
 
 - `GET /healthz` is the liveness probe. HTTP 200 means the worker event loop

@@ -34,6 +34,9 @@ def test_hybrid_tls_template_passes():
     # The task open to the internet rather than only to the NLB.
     ("          SourceSecurityGroupId: !Ref LoadBalancerSecurityGroup",
      "          CidrIp: 0.0.0.0/0"),
+    # A plain-HTTP listener forwarding somewhere other than the redirect port.
+    ("      Protocol: TCP\n      Port: 80\n      DefaultActions:",
+     "      Protocol: TCP\n      Port: 8070\n      DefaultActions:"),
     # Nginx told not to expect proxy protocol.
     ("            - Name: PROXY_PROTOCOL\n              Value: 'on'",
      "            - Name: PROXY_PROTOCOL\n              Value: 'off'"),
@@ -41,4 +44,5 @@ def test_hybrid_tls_template_passes():
 def test_unsafe_changes_fail(before, after):
     assert before in TEMPLATE
     with pytest.raises(ValueError, match="did not pass"):
-        validator.validate_rules(TEMPLATE.replace(before, after))
+        # Changing a single resource must be enough to fail.
+        validator.validate_rules(TEMPLATE.replace(before, after, 1))

@@ -15,6 +15,18 @@ case "${PQ_TLS_MODE:-}" in
     *) fail "PQ_TLS_MODE must be require or prefer, not '${PQ_TLS_MODE:-}'" ;;
 esac
 
+case "${SERVER_NAME:-}" in
+    ""|*[!A-Za-z0-9.-]*) fail "SERVER_NAME must be the public host name, for example service.example.com, not '${SERVER_NAME:-}'" ;;
+esac
+
+case "${HSTS_HEADER:-}" in
+    max-age=[0-9]*) ;;
+    *) fail "HSTS_HEADER must start with max-age=, not '${HSTS_HEADER:-}'" ;;
+esac
+case "$HSTS_HEADER" in
+    *[!A-Za-z0-9=\;\ -]*) fail "HSTS_HEADER may contain only letters, digits, '=', ';', '-' and spaces" ;;
+esac
+
 case "${UPSTREAM:-}" in
     ""|*[!A-Za-z0-9.:\[\]-]*) fail "UPSTREAM must be host:port, not '${UPSTREAM:-}'" ;;
 esac
@@ -36,9 +48,11 @@ case "${PROXY_PROTOCOL:-}" in
 "
         done
         export PQ_TLS_LISTEN_OPTIONS="ssl proxy_protocol"
+        export PQ_TLS_HTTP_LISTEN_OPTIONS="proxy_protocol"
         export PQ_TLS_REAL_IP="${real_ip}    real_ip_header proxy_protocol;" ;;
     off)
         export PQ_TLS_LISTEN_OPTIONS="ssl"
+        export PQ_TLS_HTTP_LISTEN_OPTIONS=""
         export PQ_TLS_REAL_IP="" ;;
     *) fail "PROXY_PROTOCOL must be on or off, not '${PROXY_PROTOCOL:-}'" ;;
 esac
@@ -54,5 +68,5 @@ fi
 [ -s /run/tls/cert.pem ] && [ -s /run/tls/key.pem ] ||
     fail "no certificate: set TLS_CERT_PEM and TLS_KEY_PEM, or mount /run/tls/cert.pem and /run/tls/key.pem"
 
-echo "pq-tls: mode=${PQ_TLS_MODE} protocols='${PQ_TLS_PROTOCOLS}' groups=${PQ_TLS_GROUPS} proxy_protocol=${PROXY_PROTOCOL}"
+echo "pq-tls: server_name=${SERVER_NAME} mode=${PQ_TLS_MODE} protocols='${PQ_TLS_PROTOCOLS}' groups=${PQ_TLS_GROUPS} proxy_protocol=${PROXY_PROTOCOL}"
 set +eu

@@ -5,14 +5,16 @@ let load_balancers = Resources.*[ Type == 'AWS::ElasticLoadBalancingV2::LoadBala
 let tasks = Resources.*[ Type == 'AWS::ECS::TaskDefinition' ]
 
 # TLS must reach Nginx untouched: a TLS listener would terminate it at the NLB.
+# Port 80 is only Nginx's redirect to HTTPS.
 rule tcp_pass_through {
     %load_balancers !empty
     %load_balancers.Properties.Type == 'network'
     %listeners !empty
     %listeners.Properties {
         Protocol == 'TCP'
-        Port == 443
+        Port IN [443, 80]
     }
+    some %listeners.Properties.Port == 443
 }
 
 # Proxy protocol on (Nginx expects it), and TCP health checks (TLS ones can't
@@ -41,7 +43,10 @@ rule only_nginx_is_published {
         HealthCheck exists
     }
     %tasks.Properties.ContainerDefinitions[ Name == 'nginx' ] {
-        PortMappings[*].ContainerPort == 443
+        PortMappings[*].ContainerPort IN [443, 80]
+        some Environment[*] {
+            Name == 'SERVER_NAME'
+        }
         some Environment[*] {
             Name == 'PROXY_PROTOCOL'
             Value == 'on'
@@ -52,7 +57,7 @@ rule only_nginx_is_published {
     }
 }
 
-# The task accepts 443 only from the NLB's security group.
+# The task accepts traffic only from the NLB's security group.
 rule task_reachable_only_from_the_nlb {
     Resources.TaskSecurityGroup.Properties.SecurityGroupIngress[*] {
         SourceSecurityGroupId exists

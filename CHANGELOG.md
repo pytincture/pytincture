@@ -5,6 +5,12 @@ set when a release is published.
 
 ## Unreleased
 
+- Add deployment recipes for hybrid post-quantum TLS behind a proxy.
+  `deploy/pq-tls-alb` maps each ALB security policy to its `-PQ-` counterpart
+  for `prefer`. `deploy/pq-tls-nginx` has an Nginx image (OpenSSL 3.5+), an
+  NLB + ECS CloudFormation template for `require` or `prefer`, with the HTTP
+  redirect and HSTS the production edge audit expects, and a local Podman
+  handshake check (#433).
 - Support Python 3.15 alongside 3.13 and 3.14, and run the unit tests on it
   in CI. The browser runtime stays on Pyodide's Python 3.13 (#431).
 - Send an expired browser session to the application login page when the page

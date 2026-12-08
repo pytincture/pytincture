@@ -74,6 +74,7 @@ handshake() {
     out=$(printf 'GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' \
         | podman exec -i "$CLIENT" timeout 10 openssl s_client -connect "$POD_IP:$port" \
             -servername localhost -CAfile /tls/cert.pem -verify_return_error -ign_eof "$@" 2>&1) || true
+    printf '%s\n' "$out" > "$WORK/last-handshake.txt"
     grep -q '^HTTP/1.1 200' <<<"$out" || return 1
     sed -n 's/^Negotiated TLS1.3 group: //p; s/^Peer Temp Key: \([^,]*\).*/\1/p' <<<"$out" | head -1
 }
@@ -83,7 +84,11 @@ expect_ok() {
     local name=$1 want=$2; shift 2
     local before client server
     before=$(log_lines)
-    if ! client=$(handshake 8443 "$@"); then fail "$name: handshake or request failed"; return; fi
+    if ! client=$(handshake 8443 "$@"); then
+        fail "$name: handshake or request failed"
+        grep -E 'error|alert|HTTP/|group|Verify return|CONNECTED' "$WORK/last-handshake.txt" | head -8 | sed 's/^/        /'
+        return
+    fi
     for _ in 1 2 3 4 5; do [ "$(log_lines)" -gt "$before" ] && break; sleep 0.2; done
     server=$(last_curve)
     if [ "$server" = "$want" ]; then
@@ -100,7 +105,7 @@ expect_refused() {
 }
 
 edge_client() {
-    podman exec "$CLIENT" curl -sS --max-time 10 --cacert /tls/cert.pem \
+    podman exec "$CLIENT" curl -fsS --max-time 10 --cacert /tls/cert.pem \
         --resolve "localhost:8443:$POD_IP" "$@" https://localhost:8443/_pytincture/edge-client
 }
 
@@ -115,6 +120,7 @@ for mode in $MODES; do
         pq-tls-check-app >/dev/null
     podman run -d --pod "$POD" --name pqtls-check-nginx \
         -e PQ_TLS_MODE="$mode" -e PROXY_PROTOCOL=on -e TRUSTED_PROXY_CIDR=127.0.0.1/32 \
+        -e SERVER_NAME=localhost \
         -v "$WORK/tls:/run/tls:ro,z" pq-tls-nginx:check >/dev/null
     podman run -d --pod "$POD" --name pqtls-check-haproxy \
         -v "$HERE/check/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro,Z" \
@@ -154,6 +160,31 @@ for mode in $MODES; do
         && pass "a forged X-Forwarded-For is replaced" \
         || fail "with a forged X-Forwarded-For, edge-client returned '$forged'"
     expect_refused "no proxy protocol header (straight to Nginx)" 443 -groups X25519MLKEM768
+
+    # Production edge: HTTP redirects to the canonical HTTPS URL, and HTTPS sets HSTS.
+    location=$(podman exec "$CLIENT" curl -sS --max-time 10 -o /dev/null -w '%{http_code} %{redirect_url}' \
+        --resolve "localhost:8080:$POD_IP" http://localhost:8080/healthz || true)
+    [ "$location" = "301 https://localhost/healthz" ] \
+        && pass "HTTP redirects to https://localhost/healthz" \
+        || fail "HTTP answered '$location', expected a 301 to https://localhost/healthz"
+    hsts=$(podman exec "$CLIENT" curl -sS --max-time 10 -o /dev/null -D - --cacert /tls/cert.pem \
+        --resolve "localhost:8443:$POD_IP" https://localhost:8443/healthz \
+        | tr -d '\r' | sed -n 's/^strict-transport-security: //Ip' || true)
+    [ "$hsts" = "max-age=31536000" ] \
+        && pass "HTTPS sends Strict-Transport-Security: $hsts" \
+        || fail "HTTPS sent Strict-Transport-Security '$hsts', expected max-age=31536000"
+    podman exec pqtls-check-nginx cat /etc/nginx/conf.d/default.conf > "$WORK/rendered.conf"
+    audit=$(python3 - "$ROOT/scripts" "$WORK/rendered.conf" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from audit_production_edge import _nginx_proxy_checks
+checks = _nginx_proxy_checks(open(sys.argv[2]).read(), "localhost")
+print(" ".join(name for name, ok in checks.items() if not ok) or "ok")
+PY
+)
+    [ "$audit" = ok ] \
+        && pass "the edge audit's config checks pass on the rendered config" \
+        || fail "the edge audit's config checks failed: $audit"
 done
 
 if [ "$FAILED" -ne 0 ]; then echo "check.sh: FAILED"; exit 1; fi

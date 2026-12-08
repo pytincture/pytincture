@@ -17,13 +17,13 @@ RUN set -eu; \
     rm -f /etc/nginx/conf.d/default.conf
 
 COPY nginx/nginx.conf /etc/nginx/nginx.conf
-COPY nginx/proxy.inc /etc/nginx/proxy.inc
 COPY nginx/templates/ /etc/nginx/templates/
 COPY entrypoint.d/05-pq-tls.envsh /docker-entrypoint.d/05-pq-tls.envsh
 
 ENV PQ_TLS_MODE=require \
     PROXY_PROTOCOL=on \
     UPSTREAM=127.0.0.1:8070 \
+    HSTS_HEADER=max-age=31536000 \
     NGINX_ENVSUBST_OUTPUT_DIR=/etc/nginx/conf.d
 
-EXPOSE 443
+EXPOSE 80 443
