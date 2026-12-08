@@ -2495,6 +2495,22 @@ async def require_auth(request: Request):
     return user
 
 
+async def verify_microapp_identity(request: Request) -> dict | None:
+    """The signed-in user for a live microapp BFF call, or None, checked as a BFF call is.
+
+    Runs inside ``with_session``. Expiry, revocation and the session checks are
+    those of ``require_auth``. For a signed-in user, the browser-request and
+    CSRF checks also run here, because the worker skips them for a forwarded
+    identity (docs/plan-host-verified-identity.md, D-3).
+    """
+    user = await _resolve_auth(request)
+    if not isinstance(user, dict) or user.get("is_authenticated") is not True:
+        return None
+    _validate_bff_browser_request(request)
+    _validate_csrf(request, user)
+    return user
+
+
 def _asserted_user(request: Request) -> dict | None:
     """The identity a live microapp host verified, set only by the worker's private wrapper.
 
@@ -6598,8 +6614,7 @@ else:
     oauth = None
 
 # Add session middleware (needed to store "return_to" and user info)
-app.add_middleware(
-    RotatingSessionMiddleware,
+_SESSION_MIDDLEWARE_OPTIONS = dict(
     secret_key=SAML_SECRET_KEY,
     session_cookie=_SESSION_COOKIE,
     previous_secret_keys=AUTH_SESSION_PREVIOUS_SECRET_KEYS,
@@ -6609,6 +6624,16 @@ app.add_middleware(
     same_site=AUTH_SESSION_SAME_SITE,
     https_only=AUTH_SESSION_HTTPS_ONLY,
 )
+app.add_middleware(RotatingSessionMiddleware, **_SESSION_MIDDLEWARE_OPTIONS)
+
+
+def with_session(asgi_app):
+    """Wrap an ASGI app in this app's own session middleware: same keys, cookie and ages.
+
+    A live microapp host uses it so its proxy reads and slides the platform
+    session exactly as the base app does.
+    """
+    return RotatingSessionMiddleware(asgi_app, **_SESSION_MIDDLEWARE_OPTIONS)
 app.add_middleware(RequestBodyLimitMiddleware, max_bytes=MAX_REQUEST_BODY_BYTES)
 
 # ================

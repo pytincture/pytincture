@@ -162,7 +162,7 @@ https://github.com/pytincture/pytincture/issues/443#issuecomment-7525455598
   `app.py`, 5 fail. The rest test `private_app`, which the old worker didn't have. Full suite 1645
   passed. The policy check runs through a real `BFF_POLICY_HOOK_PATH` hook.
 
-### [ ] S-2: The host verifies the session, checks CSRF and forwards the identity
+### [x] S-2: The host verifies the session, checks CSRF and forwards the identity
 - Files:
   - `pytincture/microapps/host.py`.
   - `pytincture/backend/app.py`: factor the session checks into
@@ -186,6 +186,9 @@ https://github.com/pytincture/pytincture/issues/443#issuecomment-7525455598
   - The BFF response carries the host's refreshed session cookie and no `Set-Cookie` from the
     worker.
 - Needs: S-1.
+- Done 2026-12-08: `tests/test_live_microapp_identity.py` 9 passed, 5 runs in a row. With the old
+  `host.py`, the sliding, expiry and revocation tests fail. The other six also pass on the old code
+  while workers still hold the key, and S-5 reruns them after S-4. Full suite 1654 passed.
 
 ### [ ] S-3: The host checks API tokens, and replay is settled
 - Files: `host.py`, `app.py` (share the `_authenticate_bff_api_token` rules), and the S-2 tests.
@@ -270,3 +273,11 @@ https://github.com/pytincture/pytincture/issues/443#issuecomment-7525455598
 - Renaming existing docs content outside the sections this changes.
 
 ## Decided while building
+- **D-12: A base app that isn't a PyTincture app, with no `identify`, forwards no identity.**
+  Such hosts, like the browser e2e fixture's plain FastAPI base, have no PyTincture session to
+  check. Their workers keep the anonymous behaviour they have today. Cost if wrong: such a host
+  with login-enabled workers gets 401s until it passes `identify`, which fails safe.
+- **D-13: An identity over 16 KiB is refused with 431 at the host,** not truncated. A user with
+  that many claims is a configuration problem, and a partial identity would be wrong.
+- **D-14: The host returns its check failures as JSON `{"detail": ...}` with the backend's
+  status,** so a microapp sees the same 401, 403 and 415 responses as a standalone BFF call.

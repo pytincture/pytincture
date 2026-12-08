@@ -13,14 +13,19 @@ _HOP = {b"connection", b"keep-alive", b"proxy-authenticate", b"proxy-authorizati
 
 
 _PERMISSIONS_MAX_BYTES = 16 * 1024
+_IDENTITY_MAX_BYTES = 16 * 1024
+# Browser credentials stay at the host: it verifies them and forwards only the
+# identity (docs/plan-host-verified-identity.md, D-6).
+_CREDENTIALS = {b"cookie", b"authorization", b"x-csrf-token", b"x-pytincture-bff-token"}
 
 
 async def _forward(response, watching, send):
     """Send the worker's response on until it ends or ``watching`` (the browser leaving) does."""
 
     async def forward():
+        # The worker has no platform session to set; the host slides its own.
         response_headers = [(k, v) for k, v in response.headers.raw
-                            if k.lower() not in _HOP and k.lower() != b"cache-control"]
+                            if k.lower() not in _HOP and k.lower() not in {b"cache-control", b"set-cookie"}]
         response_headers.append((b"cache-control", b"private, no-store"))
         await send({"type": "http.response.start", "status": response.status_code,
                     "headers": response_headers})
@@ -38,7 +43,8 @@ async def _forward(response, watching, send):
         raise forwarding.exception()
 
 
-def create_microapp_host(base_app, manager, *, authorize, authorize_install=None, permissions=None):
+def create_microapp_host(base_app, manager, *, authorize, authorize_install=None, permissions=None,
+                         identify=None):
     """Wrap an existing ASGI app with explicitly authorized live microapp routes.
 
     authorize(scope, app_id) must return True (or await True). app_id is None
@@ -47,12 +53,30 @@ def create_microapp_host(base_app, manager, *, authorize, authorize_install=None
     An installation endpoint exists only with EnvironmentMicroappManager and an
     explicit authorize_install callback returning a trusted approved app record.
 
+    identify(scope) returns (or awaits) the verified user for a BFF call as a
+    dict, or None. Workers get only that identity, never the browser's cookies
+    or tokens. Without it, a PyTincture base app verifies its own session,
+    expiry, revocation and CSRF, exactly as its BFF routes do, and slides the
+    session cookie. A platform with its own login passes identify, and checks
+    CSRF for cookie-authenticated writes there.
+
     Experimental: permissions(scope, app_id) may return (or await) JSON data
     describing what the caller may do in that app, or None. It is called for
     each BFF request and reaches BFF code as platform_permissions().
     """
     if not callable(authorize):
         raise TypeError("An explicit platform authorization callback is required")
+
+    backend = getattr(getattr(base_app, "state", None), "pytincture_backend", None)
+
+    async def verified(scope):
+        if identify is not None:
+            result = identify(scope)
+            return await result if inspect.isawaitable(result) else result
+        if backend is None:
+            return None
+        from starlette.requests import Request
+        return await backend.verify_microapp_identity(Request(scope))
 
     async def allowed(scope, app_id):
         result = authorize(scope, app_id)
@@ -232,6 +256,21 @@ def create_microapp_host(base_app, manager, *, authorize, authorize_install=None
         if len(parts) < 6 or parts[3] != release["application"] or parts[4] != "classcall":
             await Response(status_code=404)(scope, receive, send)
             return
+        if identify is None and backend is not None:
+            # The base app's own session middleware: same keys and ages, and it
+            # slides the cookie on the response.
+            await backend.with_session(lambda s, r, w: proxy(s, r, w, worker, key, parts, root, prefix, app_id))(
+                scope, receive, send)
+        else:
+            await proxy(scope, receive, send, worker, key, parts, root, prefix, app_id)
+
+    async def proxy(scope, receive, send, worker, key, parts, root, prefix, app_id):
+        from starlette.exceptions import HTTPException
+        try:
+            user = await verified(scope)
+        except HTTPException as exc:
+            await JSONResponse({"detail": exc.detail}, status_code=exc.status_code)(scope, receive, send)
+            return
         import httpx
         # Set once body() has read the whole request: until then it owns receive().
         body_read = asyncio.Event()
@@ -252,7 +291,15 @@ def create_microapp_host(base_app, manager, *, authorize, authorize_install=None
                     break
                 yield chunk
         headers = [(k, v) for k, v in scope["headers"]
-                   if k.lower() not in _HOP and not k.lower().startswith((b"x-pytincture-", b"x-forwarded-"))]
+                   if k.lower() not in _HOP and k.lower() not in _CREDENTIALS
+                   and not k.lower().startswith((b"x-pytincture-", b"x-forwarded-"))]
+        if isinstance(user, dict):
+            identity = json.dumps({"app": app_id, "release": parts[1], "auth": "session", "user": user},
+                                  separators=(",", ":"), allow_nan=False).encode()
+            if len(identity) > _IDENTITY_MAX_BYTES:
+                await Response(status_code=431)(scope, receive, send)
+                return
+            headers.append((b"x-pytincture-identity", identity))
         if permissions is not None:
             granted = permissions(scope, app_id)
             if inspect.isawaitable(granted):
