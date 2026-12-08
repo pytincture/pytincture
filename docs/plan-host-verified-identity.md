@@ -335,3 +335,5 @@ https://github.com/pytincture/pytincture/issues/443#issuecomment-7525455598
   environment holds nothing else of the host's. The docs say a variable an app needs is approved
   as a setting. Cost if wrong: an app granted a host variable through `sandbox_policy` loses it
   until the variable is approved as a setting, which the changelog's breaking entry covers.
+- **D-22: `tls_hybrid` (#446) is withheld from workers.** Workers serve plain HTTP on loopback and
+  the host owns TLS. The sent-or-withheld guard test caught it when `main` was merged in after #446.

@@ -108,6 +108,8 @@ WITHHELD_CONFIG_FIELDS = (
     "mcp_jwt_audience", "mcp_jwt_algorithm", "mcp_allow_legacy_timeless_tokens",
     "mcp_jwt_clock_skew_seconds", "mcp_jwt_max_token_age_seconds",
     "mcp_jwt_max_token_lifetime_seconds", "environment",
+    # Workers serve plain HTTP on loopback; TLS is the host's.
+    "tls_hybrid",
 )
 
 # Framework settings that aren't config fields, from the host's `environment`.
