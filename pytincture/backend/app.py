@@ -1236,6 +1236,7 @@ BFF_LIMIT_POLICY = LimitPolicy(
     lambda setting: globals()[setting],
     parse_limit_ceilings(_PYTINCTURE_CONFIG.bff_limit_ceilings),
     lower_only=_PYTINCTURE_CONFIG.bff_limits_lower_only,
+    hard_caps={"request_max_bytes": "MAX_REQUEST_BODY_BYTES"},
 )
 _BFF_REGISTRY_STATE = BFFRegistry(
     BFF_REGISTRY_ROOT,
@@ -2885,8 +2886,13 @@ def _release_bff_slot(request: Request) -> None:
         BFF_ADMISSION_GATE.release()
 
 
-async def _requested_bff_operation(request: Request) -> Optional[Dict[str, Any]]:
-    """The operation a classcall URL names, from the static registry, or None."""
+def _requested_bff_operation(request: Request) -> Optional[Dict[str, Any]]:
+    """The operation a classcall URL names, from the in-memory registry, or None.
+
+    Admission runs before the request holds any slot or timeout, so this reads
+    no files. The handler confirms the operation against its source later,
+    inside the timed checks.
+    """
     params = request.path_params
     if not {"application", "file_path", "class_name", "function_name"} <= params.keys():
         return None  # Not routed as a classcall (the MCP adapter).
@@ -2895,8 +2901,8 @@ async def _requested_bff_operation(request: Request) -> Optional[Dict[str, Any]]
         return None
     if not identifier.lower().endswith(".py"):
         identifier += ".py"
-    return await asyncio.to_thread(
-        _registered_bff_operation, os.path.abspath(get_modules_path()), identifier,
+    return _BFF_REGISTRY_STATE.cached_operation(
+        os.path.abspath(get_modules_path()), identifier,
         params["class_name"], params["function_name"],
     )
 
@@ -2951,9 +2957,8 @@ async def _admit_bff_call(request: Request):
     # Slow clients must finish their bounded upload before consuming an
     # execution slot. This ingress deadline is intentionally separate from
     # the BFF call deadline, which begins only after admission.
-    operation = await _requested_bff_operation(request)
+    operation = _requested_bff_operation(request)
     limits = None if operation is None else BFF_LIMIT_POLICY.resolve(operation)
-    request.state.bff_operation = operation
     if limits is not None and _raises_upload_limits(limits) and request.method != "GET":
         # A raised upload limit is only for callers who pass every check, so
         # the handler authorizes first and calls _admit_raised_upload. The
@@ -4514,18 +4519,17 @@ async def class_call(
 
     # Reject an impossible registry target before discovering the application
     # graph. Invalid class/method probes must not trigger an AST/glob scan.
-    # Admission already looked the operation up; one lookup per call keeps the
-    # limits it chose and the operation authorized here the same.
-    operation = getattr(request.state, "bff_operation", None)
-    if operation is None:
-        operation = await _run_bff_thread_stage(
-            request,
-            _registered_bff_operation,
-            modules_root,
-            request_identifier_with_ext,
-            class_name,
-            function_name,
-        )
+    # Admission used the in-memory registry; confirm the operation against its
+    # source here, inside the timed checks. Its limits are applied below, so a
+    # raised upload is read under the operation as it is now.
+    operation = await _run_bff_thread_stage(
+        request,
+        _registered_bff_operation,
+        modules_root,
+        request_identifier_with_ext,
+        class_name,
+        function_name,
+    )
     if operation is None:
         raise HTTPException(status_code=404, detail="BFF operation not exported")
     external = bool(operation.get("external"))

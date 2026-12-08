@@ -187,3 +187,32 @@ def test_a_raised_upload_timeout_lets_a_slow_body_finish(tmp_path):
         plain, _ = asyncio.run(exercise("public_plain"))
         assert plain.status_code == 408
         assert plain.headers["x-pytincture-limit"] == "BFF_REQUEST_INGRESS_TIMEOUT_SECONDS"
+
+
+def test_a_slow_source_check_stays_inside_the_request_budget(tmp_path, monkeypatch):
+    from pytincture.backend import bff
+
+    app = service(tmp_path, bff_call_timeout_seconds=1)
+    read_contained_file = bff.read_contained_file
+
+    def slow(*args, **kwargs):
+        time.sleep(3)
+        return read_contained_file(*args, **kwargs)
+
+    with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 1234),
+                    raise_server_exceptions=False) as client:
+        csrf = login(client)
+        monkeypatch.setattr(bff, "read_contained_file", slow)
+        with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 1234),
+                        raise_server_exceptions=False) as signed_out:
+            app.read = 0
+            started = time.monotonic()
+            assert post(signed_out, "big", 10 * MIB).status_code == 401
+            assert time.monotonic() - started < 1  # admission reads no source
+            assert app.read == 0
+        app.read = 0
+        started = time.monotonic()
+        response = post(client, "big", 10 * MIB, csrf)
+        assert response.status_code == 504  # the source check ran under the call timeout
+        assert time.monotonic() - started < 2.5
+        assert app.read == 0

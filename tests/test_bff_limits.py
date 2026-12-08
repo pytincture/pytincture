@@ -525,6 +525,26 @@ def test_an_upload_ceiling_cannot_exceed_the_request_body_limit():
     PytinctureConfig(bff_limit_ceilings={"request_max_bytes": "16MiB"})
 
 
+def test_a_declaration_above_the_request_body_limit_fails_startup(tmp_path):
+    write(tmp_path, UPLOADS.replace("12MiB", "20MiB"))
+    with pytest.raises(RuntimeError) as caught:
+        with client(tmp_path, bff_limit_ceilings={"request_max_bytes": "16MiB"}):
+            pass
+    assert "request_max_bytes=20971520 exceeds 16777216" in str(caught.value)
+
+
+def test_the_request_body_limit_caps_declarations_whatever_the_ceiling():
+    settings = {"BFF_REQUEST_MAX_BYTES": 8 * MIB, "MAX_REQUEST_BODY_BYTES": 16 * MIB}
+    policy = LimitPolicy(settings.__getitem__, {"request_max_bytes": 32 * MIB},
+                         hard_caps={"request_max_bytes": "MAX_REQUEST_BODY_BYTES"})
+    assert policy.violations({"limits": {"request_max_bytes": 20 * MIB}}) == [
+        "request_max_bytes=20971520 exceeds 16777216 (MAX_REQUEST_BODY_BYTES, the server's hard cap)"]
+    assert policy.violations({"limits": {"request_max_bytes": 40 * MIB}}) == [
+        "request_max_bytes=41943040 exceeds 33554432 (BFF_REQUEST_MAX_BYTES)"]
+    assert policy.violations({"limits": {"request_max_bytes": 16 * MIB}}) == []
+    assert policy.ceiling("request_max_bytes") == 16 * MIB
+
+
 def test_maximum_configurable_depth_is_safe(tmp_path):
     write(tmp_path, """
         @backend_for_frontend
