@@ -247,7 +247,7 @@ https://github.com/pytincture/pytincture/issues/443#issuecomment-7525455598
   #441's code it fails, because the worker reads the browser's own cookie (200, now 401). Full
   suite 1676 passed.
 
-### [ ] S-6: Docs and changelog
+### [x] S-6: Docs and changelog
 - Files: `docs/live-microapps.md`, `docs/environment-microapps.md`, `docs/authentication.md`,
   `CHANGELOG.md`.
 - Values to document:
@@ -261,7 +261,11 @@ https://github.com/pytincture/pytincture/issues/443#issuecomment-7525455598
 - Check: `grep -n "shared .session_secret" docs/` finds nothing, and the docs build or contract
   tests pass in the full suite.
 - Needs: S-1 to S-5.
-
+- Done 2026-12-08: `docs/live-microapps.md` (identify, what the proxy forwards, settings and
+  what workers get, the breaking change, replay, the sandbox `environment` grant),
+  `docs/environment-microapps.md` (the record's `settings`), `docs/authentication.md`, and a
+  breaking entry in `CHANGELOG.md`. The grep for a shared `session_secret` finds nothing outside this plan.
+  Full suite 1676 passed.
 ## Likely failures
 
 1. **The session stops sliding on microapp-only activity**, because the worker used to re-sign
@@ -326,3 +330,8 @@ https://github.com/pytincture/pytincture/issues/443#issuecomment-7525455598
   a development-only host, so the worker keeps the same loopback rules. Provider flags stay off,
   because the worker never signs anyone in. Every `PytinctureConfig` field is listed as sent or
   withheld, and a test fails when a new field is neither.
+
+- **D-21: A sandbox `environment` grant now reaches only approved settings,** because a worker's
+  environment holds nothing else of the host's. The docs say a variable an app needs is approved
+  as a setting. Cost if wrong: an app granted a host variable through `sandbox_policy` loses it
+  until the variable is approved as a setting, which the changelog's breaking entry covers.

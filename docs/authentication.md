@@ -204,6 +204,11 @@ a copied cookie is required, install `pytincture[redis]` and explicitly set
 `USE_REDIS_INSTANCE=true`; authentication then fails closed when that shared
 store is unavailable. See the [production runbook](production-deployment.md).
 
+Live microapp workers don't hold the session key. The microapp host verifies the
+session, a BFF bearer token, CSRF and revocation, then forwards only the verified
+user to the worker. See [live microapps](live-microapps.md). One-time BFF request
+proofs (`ENABLE_BFF_REPLAY_TOKENS`) don't apply on live microapp routes.
+
 The signed SAML handshake rejects cross-browser login CSRF and normal
 sequential response replay while remaining portable across workers. As a
 documented stateless boundary, it cannot guarantee which of two simultaneous

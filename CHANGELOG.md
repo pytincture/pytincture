@@ -5,6 +5,21 @@ set when a release is published.
 
 ## Unreleased
 
+- **Breaking:** live microapp workers no longer get the platform's secrets or
+  its environment. The host verifies each BFF caller and forwards only the
+  verified identity (#443):
+  - It checks the session (expiry, revocation, CSRF and browser checks) or a BFF
+    bearer token, and slides the session cookie.
+  - Workers get no cookies or tokens, and no session key, provider secrets or
+    `environment` passthrough. They get the non-secret configuration and a
+    random key of their own.
+  - A variable an app's BFF code reads now needs approving with the release, in
+    `install(..., settings=)` or the environment record's `settings`.
+  - `create_microapp_host(..., identify=)` lets a platform with its own login
+    supply the verified user.
+  - `LiveMicroappManager` no longer needs a shared `session_secret`.
+  - One-time BFF request proofs don't apply on live microapp routes, which never
+    received them; signed-in live calls were refused with 409 when they were on.
 - Live microapps now run their BFF calls sandboxed by default.
   `LiveMicroappManager(..., sandbox=False)` opts out, and `start()` names it on a
   kernel without Landlock. A microapp declares the access it needs in its

@@ -203,6 +203,12 @@ SHA-256 digests of the actual wheel bytes:
 }
 ```
 
+An installed app may also carry `"settings"`, the string values its BFF code reads
+from `os.environ`, approved with the app. Workers get nothing else of the host's
+environment. The rules are those of `install(..., settings=...)` in
+[live microapps](live-microapps.md#install-from-the-portals-trusted-control-plane),
+and new values start a new release.
+
 Use `empty_manifest("dev-42")` to generate the control fields, then fill `base`
 and `apps`. Set `base: null` to preserve the current platform archive. The base
 wheel's `application` is its importable top-level module, with a callable named

@@ -191,15 +191,39 @@ request. Base-app middleware has not run at that point: do not assume a populate
 `scope['session']`, trust a client-supplied environment id, or use `lambda: True`
 in production. Integrate your platform's real authentication verifier.
 
+The host also verifies who is calling each BFF route; workers never do. With a
+PyTincture base app, it runs the base app's own session middleware around the
+proxy and checks the session exactly as the base app's BFF routes do: expiry,
+revocation, the browser-request rules and CSRF for writes. It also checks BFF
+bearer tokens, and it slides the session cookie on the response. A platform with
+its own login passes `identify` instead, and checks CSRF for its cookie-based
+writes there:
+
+```python
+async def identify_user(scope):
+    # Return the verified user as a dict for this BFF call, or None for anonymous.
+    return await my_platform_auth.verified_user(scope)
+
+app = create_microapp_host(base, manager, authorize=authorize_microapp, identify=identify_user)
+```
+
+The host forwards only that identity, in a header the worker accepts only with its
+private token. The user dict becomes the BFF class's `_user`, as on a standalone
+app, and policies, per-application admission and `@bff_external` scopes still
+apply in the worker. A base app that is neither a PyTincture app nor passes
+`identify` forwards no identity: its workers see anonymous callers.
+
 The API routes are beneath `/_microapps` (configurable as one path segment):
 
 - `GET /_microapps/catalog`: filtered environment app catalog, `private, no-store`.
 - `GET /_microapps/releases/{app_id}/{release_id}/browser/{wheel}`: only the
   approved browser wheel, with the same environment authorization.
 - `/_microapps/releases/{app_id}/{release_id}/backend/{application}/classcall/...`:
-  BFF-only proxy into that release's private loopback worker. It forwards cookies,
-  CSRF and original client/scheme information; backend authentication and BFF
-  policies remain active. Private worker access also requires an internal token.
+  BFF-only proxy into that release's private loopback worker. The host verifies
+  the caller and forwards the verified identity and the original client/scheme
+  information. It never forwards cookies, `Authorization`, CSRF or request-proof
+  headers, and it drops any cookie the worker sets. BFF policies remain active in
+  the worker. Private worker access also requires an internal token.
 
 ### Install from the portal's trusted control plane
 
@@ -221,6 +245,28 @@ release = await manager.install(
     # dependencies=(WheelArtifact(..., approved_dependency_sha256),),
 )
 ```
+
+Settings the app's BFF code reads from `os.environ` are approved with the release
+and passed as `settings`, a mapping of names to string values:
+
+```python
+release = await manager.install("customer-orders", backend, browser, approval_id=approved_record_id,
+                                settings={"ORDERS_API_URL": "https://orders.internal.example"})
+```
+
+Names match `[A-Z][A-Z0-9_]*` and can't be one the framework uses, such as a
+configuration variable or a `PYTINCTURE_`, `BFF_`, `AUTH_`, `SAML_`, `PYTHON` or
+`LD_` name. Values total at most 64 KiB. Settings are part of the release, so
+installing the same wheels with new values starts a new worker. A sandboxed release
+gets them without a separate `sandbox_policy` grant.
+
+Workers never get the platform's secrets: not the session key or previous keys,
+provider secrets, SAML settings, Redis or diagnostic tokens, nor the base app's
+`environment` passthrough. They get the non-secret configuration, such as limits,
+allowed hosts and admission rules, and a random key of their own. Their process
+environment is only `PATH`, `LANG`, `LC_ALL`, `TZ`, `TMPDIR` and the approved
+settings. **This is a breaking change:** an app that read a variable from the
+host's environment now needs it approved as a setting.
 
 The `approval_id` is an audit reference, not authorization by itself. Obtain hashes
 and artifact locations from your authenticated review record, not from arbitrary
@@ -275,6 +321,11 @@ every `start()`, before a worker starts, for example:
 Microapp reports release 0.3.0 is granted access it doesn't declare:
 environment: SECRET_KEY
 ```
+
+An `environment` grant copies a variable from the worker's own environment, which
+holds only the release's approved `settings` (see the install section below). Those
+reach sandboxed code without a grant, so a variable the app needs is approved as a
+setting.
 
 Declaring access grants nothing by itself: without `sandbox_policy`, a release
 gets no extras. Sandboxed children all run as PyTincture's user, so the kernel
@@ -356,11 +407,15 @@ invoke that controller, not a random replica. Do not launch independent catalogs
 on every task, assume a shared S3 folder provides worker coordination, or run this
 with multiple Uvicorn workers. Distributed leases, replica reconciliation,
 per-app containers, failover and independent autoscaling remain future work.
-Use shared authentication/revocation storage where your deployment requires it;
-all base/worker instances must have compatible session configuration. When any
-Pytincture login method is enabled, an explicit shared `session_secret` is required
-so a platform login is verifiable in each worker. Backend BFF CSRF checks remain
-active after the proxy hop.
+Use shared authentication/revocation storage where your deployment requires it.
+The host checks sessions and their revocation, so workers need no session
+configuration, and the manager no longer requires a `session_secret`. The base app
+still needs one for its own login.
+
+One-time BFF request proofs (`ENABLE_BFF_REPLAY_TOKENS`) don't apply to live
+microapp routes: the microapp client never gets proofs, so workers don't ask a
+verified caller for one. Session, CSRF and browser-request checks still run at
+the host.
 
 Deploy the host capability once. Subsequent supported pure-Python app additions
 use the live API without image rebuild/redeployment. Apps requiring new native or
