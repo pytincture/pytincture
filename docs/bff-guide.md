@@ -35,6 +35,11 @@ class Reports:
 Import `Reports` normally from browser application code. During packaging,
 Pytincture removes the implementation and emits a proxy with matching public
 methods. Private names and undecorated classes are never registered.
+A declared `call_timeout_seconds` is built into the method's generated client,
+so the browser waits long enough. Rebuild prebuilt compiled and MicroPython
+bundles after changing a declaration, and once after upgrading from 1.0.4 or
+earlier; until then the browser stops waiting at the deployment timeout (see
+[Browser waits](configuration.md#browser-waits)).
 
 Methods default to POST. Declaring GET is an explicit contract that the method
 is parameterless, read-only, safe to repeat, and bodyless.
