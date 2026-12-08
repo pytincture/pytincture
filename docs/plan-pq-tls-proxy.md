@@ -156,7 +156,7 @@ CDK? The Lambda recipe's precedent is CloudFormation (D-8).
   no certificate, and only one secret. Secret files are mode 600, and
   `TLS_KEY_PEM` isn't in Nginx's environment (`/proc/1/environ`).
 
-### [ ] S-2: Local handshake check
+### [x] S-2: Local handshake check
 - Files: `deploy/pq-tls-nginx/check.sh` and `deploy/pq-tls-nginx/haproxy.cfg`.
 - Interfaces:
   - `check.sh [require|prefer|all]` runs one Podman pod per mode, with three
@@ -186,6 +186,10 @@ CDK? The Lambda recipe's precedent is CloudFormation (D-8).
     - A connection with no proxy protocol header is refused while
       `PROXY_PROTOCOL=on`.
 - Needs: S-1.
+- Done 2026-12-08: `deploy/pq-tls-nginx/check.sh all` → all 14 checks passed
+  (7 per mode), about 20 s once the images are cached. With `require`
+  weakened to classical groups, "classical client" fails as it should.
+  Nothing is left behind afterwards (no pods, containers or networks).
 
 ### [ ] S-3: NLB + ECS template and offline validation
 - Files: `deploy/pq-tls-nginx/template.yaml`, `deploy/pq-tls-nginx/pq-tls.guard`,
@@ -288,3 +292,15 @@ CDK? The Lambda recipe's precedent is CloudFormation (D-8).
   own `nginx.conf` is replaced so that the access log is only the JSON format,
   with no second stock log line. Cost if wrong: none; it's how the official
   image is meant to be extended.
+- **D-10: The check's PyTincture installs dependencies from `uv.lock`**
+  (`uv export --frozen --no-dev`, `pip --require-hashes`), then the wheel
+  built from the checkout. It runs a minimal `create_app()` service on
+  `127.0.0.1:8070`, so Uvicorn's default `forwarded_allow_ips` (127.0.0.1)
+  trusts Nginx alone. The client runs in its own container at a fixed address
+  (10.89.77.20), so the edge-client check knows the right answer. Cost if
+  wrong: none for production; it's test scaffolding.
+- **D-11: The TLS 1.2 check offers `X25519:secp256r1`, not `X25519` alone.**
+  With an ECDSA P-256 certificate, TLS 1.2 needs the certificate's curve among
+  the client's groups, and real classical clients always offer it. An
+  X25519-only TLS 1.2 client gets `handshake_failure`. Cost if wrong: none for
+  real clients. The README notes it for anyone using an ECDSA certificate.
