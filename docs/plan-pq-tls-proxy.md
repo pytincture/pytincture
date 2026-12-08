@@ -221,6 +221,10 @@ CDK? The Lambda recipe's precedent is CloudFormation (D-8).
   - The new workflow runs S-2 and these checks, and passes on the PR.
 - Needs: S-1 (the image and environment names). S-2 only needs to be done for
   the workflow.
+- Local checks 2026-12-08: the validator prints PASS for both. `pytest
+  tests/test_pq_tls_template.py` gives 7 passed, and each mutation fails its
+  own rule. The full suite gives 1543 passed. The workflow's CI run is still
+  to come (it needs the PR); tick this step once it passes.
 
 ### [ ] S-4: ALB `prefer` mapping, switch-over and rollback
 - Files: `deploy/pq-tls-alb/README.md`.

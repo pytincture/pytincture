@@ -1,0 +1,70 @@
+# Repository-specific invariants for the hybrid TLS proxy path (#433).
+let listeners = Resources.*[ Type == 'AWS::ElasticLoadBalancingV2::Listener' ]
+let target_groups = Resources.*[ Type == 'AWS::ElasticLoadBalancingV2::TargetGroup' ]
+let load_balancers = Resources.*[ Type == 'AWS::ElasticLoadBalancingV2::LoadBalancer' ]
+let tasks = Resources.*[ Type == 'AWS::ECS::TaskDefinition' ]
+
+# TLS must reach Nginx untouched: a TLS listener would terminate it at the NLB.
+rule tcp_pass_through {
+    %load_balancers !empty
+    %load_balancers.Properties.Type == 'network'
+    %listeners !empty
+    %listeners.Properties {
+        Protocol == 'TCP'
+        Port == 443
+    }
+}
+
+# Proxy protocol on (Nginx expects it), and TCP health checks (TLS ones can't
+# negotiate a hybrid-only group).
+rule target_group_matches_nginx {
+    %target_groups !empty
+    %target_groups.Properties {
+        Protocol == 'TCP'
+        TargetType == 'ip'
+        HealthCheckProtocol == 'TCP'
+        some TargetGroupAttributes[*] {
+            Key == 'proxy_protocol_v2.enabled'
+            Value == 'true'
+        }
+    }
+}
+
+# Only Nginx is published; PyTincture stays on the task's loopback.
+rule only_nginx_is_published {
+    %tasks !empty
+    %tasks.Properties.ContainerDefinitions[*] {
+        Essential == true
+    }
+    %tasks.Properties.ContainerDefinitions[ Name == 'pytincture' ] {
+        PortMappings !exists
+        HealthCheck exists
+    }
+    %tasks.Properties.ContainerDefinitions[ Name == 'nginx' ] {
+        PortMappings[*].ContainerPort == 443
+        some Environment[*] {
+            Name == 'PROXY_PROTOCOL'
+            Value == 'on'
+        }
+        some Secrets[*] {
+            Name == 'TLS_KEY_PEM'
+        }
+    }
+}
+
+# The task accepts 443 only from the NLB's security group.
+rule task_reachable_only_from_the_nlb {
+    Resources.TaskSecurityGroup.Properties.SecurityGroupIngress[*] {
+        SourceSecurityGroupId exists
+        CidrIp !exists
+        CidrIpv6 !exists
+    }
+}
+
+rule retained_logs {
+    Resources.LogGroup {
+        DeletionPolicy == 'Retain'
+        UpdateReplacePolicy == 'Retain'
+        Properties.RetentionInDays == 7
+    }
+}
