@@ -1,0 +1,16 @@
+# Generated at start from PQ_TLS_MODE=${PQ_TLS_MODE} and PROXY_PROTOCOL=${PROXY_PROTOCOL}.
+upstream pytincture_upstream {
+    server ${UPSTREAM};
+}
+
+server {
+    listen 443 ${PQ_TLS_LISTEN_OPTIONS};
+    http2 on;
+${PQ_TLS_REAL_IP}
+    ssl_certificate /run/tls/cert.pem;
+    ssl_certificate_key /run/tls/key.pem;
+    ssl_protocols ${PQ_TLS_PROTOCOLS};
+    ssl_ecdh_curve ${PQ_TLS_GROUPS};
+
+    include /etc/nginx/proxy.inc;
+}

@@ -126,7 +126,7 @@ CDK? The Lambda recipe's precedent is CloudFormation (D-8).
 
 ## Steps
 
-### [ ] S-1: Nginx image and configs for both modes
+### [x] S-1: Nginx image and configs for both modes
 - Files: `deploy/pq-tls-nginx/Containerfile`, `nginx/templates/pytincture.conf.template`,
   `nginx/proxy.inc` (the `location` block, copied from
   `production-deployment.md:221`), `entrypoint.sh`.
@@ -148,6 +148,13 @@ CDK? The Lambda recipe's precedent is CloudFormation (D-8).
   - `PQ_TLS_MODE=bogus` exits non-zero and names the allowed values.
   - Starting with no certificate exits non-zero with the D-4 message.
 - Needs: nothing.
+- Done 2026-12-08: `nginx:1.31.10-alpine` (index digest `7fc0fb4a…`), and the
+  build check printed "OpenSSL built 3.5, installed 3.5". With the threshold
+  forced to 3.99 the build fails. `nginx -t` passes for require and prefer,
+  each with proxy protocol on and off. These exit 1 with their messages: a
+  bogus mode, proxy protocol without `TRUSTED_PROXY_CIDR`, a malformed CIDR,
+  no certificate, and only one secret. Secret files are mode 600, and
+  `TLS_KEY_PEM` isn't in Nginx's environment (`/proc/1/environ`).
 
 ### [ ] S-2: Local handshake check
 - Files: `deploy/pq-tls-nginx/check.sh` and `deploy/pq-tls-nginx/haproxy.cfg`.
@@ -275,3 +282,9 @@ CDK? The Lambda recipe's precedent is CloudFormation (D-8).
 - Automatic certificate renewal inside the container.
 
 ## Decided while building
+
+- **D-9: The settings are checked in `/docker-entrypoint.d/05-pq-tls.envsh`,
+  and the official entrypoint's template step renders the config.** Nginx's
+  own `nginx.conf` is replaced so that the access log is only the JSON format,
+  with no second stock log line. Cost if wrong: none; it's how the official
+  image is meant to be extended.

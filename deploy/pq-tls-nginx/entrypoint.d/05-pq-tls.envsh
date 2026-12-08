@@ -1,0 +1,58 @@
+#!/bin/sh
+# Sourced by the official entrypoint before the templates are filled in.
+# Validates the settings and exports the values the template uses.
+set -eu
+
+fail() { echo "pq-tls: $*" >&2; exit 1; }
+
+case "${PQ_TLS_MODE:-}" in
+    require)
+        export PQ_TLS_PROTOCOLS="TLSv1.3"
+        export PQ_TLS_GROUPS="X25519MLKEM768" ;;
+    prefer)
+        export PQ_TLS_PROTOCOLS="TLSv1.2 TLSv1.3"
+        export PQ_TLS_GROUPS="X25519MLKEM768:X25519:secp256r1" ;;
+    *) fail "PQ_TLS_MODE must be require or prefer, not '${PQ_TLS_MODE:-}'" ;;
+esac
+
+case "${UPSTREAM:-}" in
+    ""|*[!A-Za-z0-9.:\[\]-]*) fail "UPSTREAM must be host:port, not '${UPSTREAM:-}'" ;;
+esac
+
+case "${PROXY_PROTOCOL:-}" in
+    on)
+        [ -n "${TRUSTED_PROXY_CIDR:-}" ] ||
+            fail "TRUSTED_PROXY_CIDR is required when PROXY_PROTOCOL=on (the load balancer's addresses, e.g. the VPC CIDR)"
+        real_ip=""
+        for cidr in $(echo "$TRUSTED_PROXY_CIDR" | tr ',' ' '); do
+            case "$cidr" in
+                */*) ;;
+                *) fail "TRUSTED_PROXY_CIDR entries must be CIDR ranges, not '$cidr'" ;;
+            esac
+            case "$cidr" in
+                *[!0-9A-Fa-f:./]*) fail "TRUSTED_PROXY_CIDR entries must be CIDR ranges, not '$cidr'" ;;
+            esac
+            real_ip="${real_ip}    set_real_ip_from ${cidr};
+"
+        done
+        export PQ_TLS_LISTEN_OPTIONS="ssl proxy_protocol"
+        export PQ_TLS_REAL_IP="${real_ip}    real_ip_header proxy_protocol;" ;;
+    off)
+        export PQ_TLS_LISTEN_OPTIONS="ssl"
+        export PQ_TLS_REAL_IP="" ;;
+    *) fail "PROXY_PROTOCOL must be on or off, not '${PROXY_PROTOCOL:-}'" ;;
+esac
+
+# Certificates: from secrets in the environment (ECS), or mounted at /run/tls.
+if [ -n "${TLS_CERT_PEM:-}" ] || [ -n "${TLS_KEY_PEM:-}" ]; then
+    [ -n "${TLS_CERT_PEM:-}" ] && [ -n "${TLS_KEY_PEM:-}" ] ||
+        fail "set both TLS_CERT_PEM and TLS_KEY_PEM, or neither and mount /run/tls/cert.pem and /run/tls/key.pem"
+    mkdir -p /run/tls
+    (umask 077; printf '%s\n' "$TLS_CERT_PEM" > /run/tls/cert.pem; printf '%s\n' "$TLS_KEY_PEM" > /run/tls/key.pem)
+    unset TLS_CERT_PEM TLS_KEY_PEM
+fi
+[ -s /run/tls/cert.pem ] && [ -s /run/tls/key.pem ] ||
+    fail "no certificate: set TLS_CERT_PEM and TLS_KEY_PEM, or mount /run/tls/cert.pem and /run/tls/key.pem"
+
+echo "pq-tls: mode=${PQ_TLS_MODE} protocols='${PQ_TLS_PROTOCOLS}' groups=${PQ_TLS_GROUPS} proxy_protocol=${PROXY_PROTOCOL}"
+set +eu
