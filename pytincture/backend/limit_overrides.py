@@ -34,6 +34,9 @@ LIMITS: Mapping[str, _Limit] = {
     # CPU time for one isolated-process child; trusted-thread mode has no CPU limit.
     "isolated_cpu_seconds": _Limit("BFF_ISOLATED_CPU_SECONDS", "seconds"),
 }
+# Raising these lets a caller hold an upload slot longer or send more, so they
+# can only be raised up to an explicit BFF_LIMIT_CEILINGS entry.
+CEILING_REQUIRED = frozenset({"request_max_bytes", "request_ingress_timeout_seconds"})
 # Depth checks recurse, so an operator ceiling must stay well inside Python's
 # recursion limit.
 _MAX_DEPTH_CEILING = 128
@@ -68,7 +71,7 @@ def parse_limits(values: Mapping[str, Any], *, owner: str = "bff_limits") -> dic
 
 
 def parse_limit_ceilings(value: str | Mapping[str, Any] | None) -> dict[str, int | float]:
-    """Return the ceilings the operator configured; the rest stay at the global value."""
+    """Return the ceilings the operator configured; unset limits have none."""
     if isinstance(value, str):
         try:
             value = json.loads(value) if value.strip() else {}
@@ -134,9 +137,17 @@ class LimitPolicy:
         current = self._global_value(LIMITS[name].setting)
         if self.lower_only:
             return current
-        # Raising a limit is an operator opt-in, and a ceiling never invalidates
-        # the deployment's own global value.
-        return max(current, self._ceilings.get(name, current))
+        if name in self._ceilings:
+            # An operator ceiling caps declarations, and never invalidates the
+            # deployment's own global value.
+            return max(current, self._ceilings[name])
+        if name in CEILING_REQUIRED:
+            return current
+        if name.endswith("_max_depth"):
+            # Depth checks recurse, so the fixed cap still applies.
+            return max(current, _MAX_DEPTH_CEILING)
+        # Without a ceiling, a declaration may raise the global value freely.
+        return math.inf
 
     def ceiling(self, name: str) -> int | float:
         ceiling = self._limit_ceiling(name)
@@ -155,6 +166,9 @@ class LimitPolicy:
                 setting = self._hard_caps[name]
                 found.append(f"{name}={value} exceeds {self._global_value(setting)} "
                              f"({setting}, the server's hard cap)")
+            elif name in CEILING_REQUIRED and name not in self._ceilings and not self.lower_only:
+                found.append(f"{name}={value} exceeds {ceiling} ({LIMITS[name].setting}); "
+                             f"raising it needs a {name} entry in BFF_LIMIT_CEILINGS")
             else:
                 found.append(f"{name}={value} exceeds {ceiling} ({LIMITS[name].setting})")
         return found

@@ -35,17 +35,21 @@ set when a release is published.
   browser capsule expired after the idle lifetime even while the session was
   still being extended by activity (#425).
 - Add `@bff_limits` to override BFF result, request-shape, call-timeout and
-  stream limits per class or method. Methods can lower limits; raising one
-  requires a `BFF_LIMIT_CEILINGS` entry. Live microapps can only lower limits
+  stream limits per class or method. Methods can lower or raise limits;
+  `BFF_LIMIT_CEILINGS` optionally caps how far a declaration may raise one.
+  Live microapps can only lower limits
   (#428).
 - `@bff_limits` can set a method's upload byte limit (`request_max_bytes`) and
   upload timeout (`request_ingress_timeout_seconds`). A method that raises
   either one has its callers signed in, authorized and checked by policy before
-  the body is read, so failed callers never send the larger body. A policy hook
-  can't read such a method's body. The live microapp manager now names each
-  declared limit above the host's, instead of reporting that the worker exited (#428).
+  the body is read, so failed callers never send the larger body. Raising
+  either one needs an entry for it in `BFF_LIMIT_CEILINGS`, and
+  `MAX_REQUEST_BODY_BYTES` stays the hard cap: a declaration above it fails at
+  startup. A policy hook can't read such a method's body. The live microapp
+  manager now names each declared limit above the host's, instead of reporting
+  that the worker exited (#428).
 - `@bff_limits(isolated_cpu_seconds=...)` sets the CPU-time limit of a method's
-  `isolated-process` child, within the same ceilings. A call that runs out of
+  `isolated-process` child, like the other limits. A call that runs out of
   CPU now returns 504 naming `BFF_ISOLATED_CPU_SECONDS`, instead of a generic
   500 (#436).
 - Let generated Pyodide, compiled and MicroPython clients wait longer than 35
