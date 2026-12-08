@@ -332,6 +332,7 @@ The contract test checks every row in this table against the dataclass model.
 | `require_public_bff_token` | `REQUIRE_PUBLIC_BFF_TOKEN` | Require a BFF bearer token or authenticated browser session for public BFF methods. |
 | `diagnostic_details_mode` | `PYTINCTURE_DIAGNOSTIC_DETAILS_MODE` | Health/readiness detail mode: public, minimal, or operator. |
 | `diagnostic_operator_token` | `PYTINCTURE_DIAGNOSTIC_OPERATOR_TOKEN` | Bearer token for operator-only health/readiness details. |
+| `tls_hybrid` | `PYTINCTURE_TLS_HYBRID` | Hybrid post-quantum TLS on PyTincture's own HTTPS listener: prefer or require X25519MLKEM768. Unset changes nothing; behind a TLS-terminating proxy, set it on the proxy. |
 | `uvicorn_access_log` | `PYTINCTURE_UVICORN_ACCESS_LOG` | Enable sanitized path-only Uvicorn access logs. |
 | `login_rate_limit_attempts` | `AUTH_LOGIN_RATE_LIMIT_ATTEMPTS` | Password attempts per peer and window. |
 | `login_rate_limit_window_seconds` | `AUTH_LOGIN_RATE_LIMIT_WINDOW_SECONDS` | Password rate-limit window. |
@@ -356,9 +357,14 @@ The contract test checks every row in this table against the dataclass model.
 | `bff_result_max_bytes` | `BFF_RESULT_MAX_BYTES` | Maximum serialized bytes in one ordinary BFF result. |
 | `bff_result_max_depth` | `BFF_RESULT_MAX_DEPTH` | Maximum ordinary BFF result nesting depth. |
 | `bff_result_max_items` | `BFF_RESULT_MAX_ITEMS` | Maximum aggregate ordinary BFF result items. |
-| `bff_limit_ceilings` | `BFF_LIMIT_CEILINGS` | JSON object of maximum values @bff_limits may declare. Unset entries use the global value, so raising a limit is opt-in; a ceiling is never below the global value. |
+| `bff_limit_ceilings` | `BFF_LIMIT_CEILINGS` | Optional JSON object of maximum values @bff_limits may declare. Unset entries have no cap (depth stays at most 128), except the upload limits request_max_bytes and request_ingress_timeout_seconds, which can only be raised up to an entry here; a ceiling is never below the global value. |
 | `bff_limits_lower_only` | `BFF_LIMITS_LOWER_ONLY` | Allow @bff_limits only to lower global limits. Always enabled for live microapp workers. |
-| `bff_execution_mode` | `BFF_EXECUTION_MODE` | BFF execution mode: trusted-thread or isolated-process. |
+| `bff_execution_mode` | `BFF_EXECUTION_MODE` | BFF execution mode: trusted-thread, isolated-process, or the experimental Linux sandboxed-process. |
+| `bff_sandbox_scratch_path` | `BFF_SANDBOX_SCRATCH_PATH` | Experimental: where sandboxed-process BFF children get their scratch folders. Each call writes only to its own folder, `calls/<server>/<n>/`, which is deleted when the call ends. |
+| `bff_sandbox_scratch_max_bytes` | `BFF_SANDBOX_SCRATCH_MAX_BYTES` | Experimental: disk space one sandboxed-process call may use in its own scratch folder (default 128 MiB). A single larger file fails to write; a call over the total is stopped and logged as `sandbox.scratch.limit_exceeded`. |
+| `bff_sandbox_scratch_max_files` | `BFF_SANDBOX_SCRATCH_MAX_FILES` | Experimental: files, folders and links one sandboxed-process call may create in its scratch folder (default 10000). |
+| `bff_sandbox_import_paths` | `BFF_SANDBOX_IMPORT_PATHS` | Experimental: JSON list of absolute folders holding release code for sandboxed-process children. They are importable only after the fork server is confined, never in the worker. Set by the live microapp manager. |
+| `bff_sandbox_policy` | `BFF_SANDBOX_POLICY` | Experimental: JSON access granted to sandboxed-process BFF children (read_paths, write_paths, environment, tcp_connect_ports). Set by the deployment, never by an app. |
 | `bff_cache_revalidation` | `BFF_CACHE_REVALIDATION` | Revalidate cached BFF registry and application-graph freshness before reuse (default true). Disable only for immutable code; restart after changes. Execution source verification and request/result protections remain enabled. |
 | `bff_prebuilt_manifest` | `PYTINCTURE_BFF_PREBUILT_MANIFEST` | Private deployment-owned BFF parse manifest. Source digests are verified before reuse; never accept a client-supplied artifact. |
 | `bff_async_execution_mode` | `BFF_ASYNC_EXECUTION_MODE` | Trusted async BFF stage mode: event-loop or worker-thread. |
@@ -519,17 +525,22 @@ above. Values are literals: sizes are integers or strings with `B`, `KiB`,
 `MiB` or `GiB`. Expressions such as `200 * 1024 * 1024` are rejected because
 declarations are read without importing application code.
 
-A declaration can always lower a limit. Raising one is a deployment opt-in: each
-limit's ceiling is its current global value unless `BFF_LIMIT_CEILINGS` sets a
-higher one, for example
-`{"result_max_bytes": "500MiB", "call_timeout_seconds": 300}`. Entries left out
-keep the global value as their ceiling. A ceiling below the global value has no
-effect.
+A declaration can lower a limit or raise it above the global value. Keep the
+global values low and raise them only on the methods that need more, for example
+`@bff_limits(result_max_items=2_000_000)` with `BFF_RESULT_MAX_ITEMS=1000000`.
 
-| Declared limit | Global setting and default ceiling |
+`BFF_LIMIT_CEILINGS` is a separate, optional cap on how far declarations may
+go, for example `{"result_max_bytes": "500MiB", "call_timeout_seconds": 300}`.
+Limits left out of it have no cap, apart from depth, which cannot be declared
+above 128, and the two upload limits, which can only be raised up to an entry
+here (see [Uploads](#uploads)). A ceiling below the global value has no effect.
+
+| Declared limit | Global setting |
 | --- | --- |
 | `request_max_depth` | `BFF_REQUEST_MAX_DEPTH` |
 | `request_max_items` | `BFF_REQUEST_MAX_ITEMS` |
+| `request_max_bytes` | `BFF_REQUEST_MAX_BYTES` |
+| `request_ingress_timeout_seconds` | `BFF_REQUEST_INGRESS_TIMEOUT_SECONDS` |
 | `result_max_bytes` | `BFF_RESULT_MAX_BYTES` |
 | `result_max_depth` | `BFF_RESULT_MAX_DEPTH` |
 | `result_max_items` | `BFF_RESULT_MAX_ITEMS` |
@@ -539,23 +550,60 @@ effect.
 | `stream_max_seconds` | `BFF_STREAM_MAX_SECONDS` |
 | `stream_idle_timeout_seconds` | `BFF_STREAM_IDLE_TIMEOUT_SECONDS` |
 | `stream_write_timeout_seconds` | `BFF_STREAM_WRITE_TIMEOUT_SECONDS` |
+| `isolated_cpu_seconds` | `BFF_ISOLATED_CPU_SECONDS` |
 
-Depth ceilings cannot be configured above 128. Request bytes, upload timeouts,
-concurrency and queues stay global.
+Depth limits and ceilings cannot go above 128. Concurrency and queues stay
+global.
+
+### Uploads
+
+The two upload limits, `request_max_bytes` and
+`request_ingress_timeout_seconds`, are the exception to optional ceilings. To
+raise either one above its global value, `BFF_LIMIT_CEILINGS` must have an
+entry for that limit, and the declaration can go up to that entry. Lowering
+them needs no entry. `MAX_REQUEST_BODY_BYTES` is a hard cap: a
+`request_max_bytes` declaration or ceiling above it fails at startup, whatever
+the ceilings say.
+
+A method that lowers `request_max_bytes` or `request_ingress_timeout_seconds`
+has the lower limit applied while its body is read. A method that *raises*
+either one is checked first: sign-in, application, CSRF, the replay token,
+`@bff_policy` and the policy hook all run before any of its body is read, while
+the caller holds an upload slot. Then the body is read under the method's limits,
+and the call takes an execution slot. Callers who fail a check never send the
+larger body. The checks must finish within `BFF_CALL_TIMEOUT_SECONDS`, and the
+call's own timeout starts when it gets its execution slot, as for any call.
+
+- A policy hook can't read the body of such a method: `request.body()` raises
+  `RuntimeError`. Hooks that need the arguments can't be used with raised uploads.
+- A public method (no sign-in) may raise them too, and then accepts that size
+  from anyone. The declaration and the ceiling are both explicit opt-ins.
+- A replay proof is used up by the checks, even if the upload then fails.
+- Methods that don't raise an upload limit keep the usual order: body first.
 
 Startup fails and lists every declaration above its ceiling. If source changes
 while running, a file with such a declaration is rejected with
 `limit_exceeds_ceiling`. Like other rejected BFF source, it returns after it is
 corrected and the registry is rescanned.
-`BFF_LIMITS_LOWER_ONLY=true` ignores configured ceilings. It is always on
+`BFF_LIMITS_LOWER_ONLY=true` turns raising off: declarations may only lower
+limits, and configured ceilings are ignored. It is always on
 for live microapp workers, so a microapp release that raises a limit does not
 become ready. Lowering a host limit below an installed release's declaration
 stops that release's worker from starting, which also fails the manager's next
-start. This checks declarations; it does not sandbox microapp code.
+start. The manager checks a release's declarations before starting its worker,
+at install and at start, and its error names each one, for example
+`Microapp orders release 0.1.0 declares limits above this host's:` followed by
+`services.py:Data.read: call_timeout_seconds=60.0 exceeds 30.0 (BFF_CALL_TIMEOUT_SECONDS)`.
+This checks declarations; it does not sandbox microapp code.
 
-Ceilings apply to each call. With the default 32 concurrent calls per worker,
+Limits apply to each call. With the default 32 concurrent calls per worker,
 200 MiB results can need more than 6 GiB, so size workers before raising them. In
-isolated mode a longer call timeout does not extend `BFF_ISOLATED_CPU_SECONDS`.
+isolated mode a longer call timeout does not extend `BFF_ISOLATED_CPU_SECONDS`:
+a CPU-bound method that needs more CPU time declares `isolated_cpu_seconds`
+too, within its ceiling if one is set. The value is rounded up to whole seconds, and a hard
+CPU limit set on the container still wins. A call that runs out of CPU gets a
+504 whose `X-Pytincture-Limit` header names `BFF_ISOLATED_CPU_SECONDS`.
+`trusted-thread` mode has no CPU limit and ignores the declaration.
 
 ### Browser waits
 

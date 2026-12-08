@@ -31,6 +31,9 @@
         "bff_limits",
         "bff_policy",
         "bff_stream"
+      ],
+      "pytincture.tls": [
+        "uvicorn_tls_options"
       ]
     }
   },
