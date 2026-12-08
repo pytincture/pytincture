@@ -374,3 +374,21 @@ None block building. Two questions for Stephen, to raise on the PR:
   from Nginx counted as ready while PyTincture was still starting, and the
   first handshake check failed now and then (seen once in about eight runs,
   with "HTTP/1.1 502"). Cost if wrong: none.
+- **D-16: Refines D-12 after Stephen's review on #448. A replacement must not
+  add ciphers either, so forward-secret policies stay forward-secret.**
+  - D-12 only checked that a replacement dropped none of the old policy's
+    ciphers. It mapped `FS-2018-06` to `TLS13-1-0-PQ` and `FS-1-2-2019-08` to
+    `TLS13-1-2-Ext2-PQ`, and both add RSA key-exchange ciphers.
+  - Rechecked every row against AWS's cipher tables on 2026-12-08, for both
+    dropped and added TLS 1.2-and-below ciphers:
+    - `FS-1-2-2019-08` → `TLS13-1-2-Ext0-FIPS-PQ`, the only exact match. The
+      README notes what the FIPS policy changes on TLS 1.3, and the non-FIPS
+      `TLS13-1-2-PQ` as the alternative, which drops four SHA-1 CBC ciphers.
+    - `FS-2018-06` has no PQ policy with TLS 1.0 and forward secrecy only. It's
+      marked as an operator decision, with the tradeoff spelled out.
+    - `FS-1-2-Res-2019-08` → `TLS13-1-2-PQ`, an exact match, instead of `Res-PQ`,
+      which dropped four ciphers.
+    - `TLS-1-2-2017-01` → `TLS13-1-2-Ext1-PQ`, an exact match, instead of
+      `Ext2-PQ`, which added six.
+  - Every other row was already exact.
+  - Cost if wrong: one row's advice. Rollback is still one command.
