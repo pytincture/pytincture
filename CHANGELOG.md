@@ -24,12 +24,21 @@ set when a release is published.
   the body is read, so failed callers never send the larger body. Raising
   either one needs an entry for it in `BFF_LIMIT_CEILINGS`, and
   `MAX_REQUEST_BODY_BYTES` stays the hard cap: a declaration above it fails at
-  startup. A policy hook
-  can't read such a method's body. The live microapp manager now names each
-  declared limit above the host's, instead of reporting that the worker exited (#428).
+  startup. A policy hook can't read such a method's body. The live microapp
+  manager now names each declared limit above the host's, instead of reporting
+  that the worker exited (#428).
+- `@bff_limits(isolated_cpu_seconds=...)` sets the CPU-time limit of a method's
+  `isolated-process` child, like the other limits. A call that runs out of
+  CPU now returns 504 naming `BFF_ISOLATED_CPU_SECONDS`, instead of a generic
+  500 (#436).
 - Let generated Pyodide, compiled and MicroPython clients wait longer than 35
   seconds when the server timeout is longer. Pages supply the deployment's
-  timeouts at load, so prebuilt clients follow changes without a rebuild.
+  timeouts at load, so prebuilt clients follow a change to them without a
+  rebuild. A method's declared `call_timeout_seconds` is built into its
+  client, so changing one needs a rebuild. **Upgrading:** if any method
+  declares a timeout, rebuild compiled and MicroPython bundles made by 1.0.4
+  or earlier once; until then the browser gives up at the deployment timeout
+  while the server keeps working (#437).
 
 ## 1.0.4 (unreleased)
 

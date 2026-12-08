@@ -31,6 +31,8 @@ LIMITS: Mapping[str, _Limit] = {
     "stream_max_seconds": _Limit("BFF_STREAM_MAX_SECONDS", "seconds"),
     "stream_idle_timeout_seconds": _Limit("BFF_STREAM_IDLE_TIMEOUT_SECONDS", "seconds"),
     "stream_write_timeout_seconds": _Limit("BFF_STREAM_WRITE_TIMEOUT_SECONDS", "seconds"),
+    # CPU time for one isolated-process child; trusted-thread mode has no CPU limit.
+    "isolated_cpu_seconds": _Limit("BFF_ISOLATED_CPU_SECONDS", "seconds"),
 }
 # Raising these lets a caller hold an upload slot longer or send more, so they
 # can only be raised up to an explicit BFF_LIMIT_CEILINGS entry.
@@ -108,6 +110,7 @@ class BFFCallLimits:
     stream_max_seconds: float
     stream_idle_timeout_seconds: float
     stream_write_timeout_seconds: float
+    isolated_cpu_seconds: float
 
 
 class LimitPolicy:

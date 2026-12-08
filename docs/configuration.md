@@ -544,6 +544,7 @@ here (see [Uploads](#uploads)). A ceiling below the global value has no effect.
 | `stream_max_seconds` | `BFF_STREAM_MAX_SECONDS` |
 | `stream_idle_timeout_seconds` | `BFF_STREAM_IDLE_TIMEOUT_SECONDS` |
 | `stream_write_timeout_seconds` | `BFF_STREAM_WRITE_TIMEOUT_SECONDS` |
+| `isolated_cpu_seconds` | `BFF_ISOLATED_CPU_SECONDS` |
 
 Depth limits and ceilings cannot go above 128. Concurrency and queues stay
 global.
@@ -591,7 +592,12 @@ This checks declarations; it does not sandbox microapp code.
 
 Limits apply to each call. With the default 32 concurrent calls per worker,
 200 MiB results can need more than 6 GiB, so size workers before raising them. In
-isolated mode a longer call timeout does not extend `BFF_ISOLATED_CPU_SECONDS`.
+isolated mode a longer call timeout does not extend `BFF_ISOLATED_CPU_SECONDS`:
+a CPU-bound method that needs more CPU time declares `isolated_cpu_seconds`
+too, within its ceiling if one is set. The value is rounded up to whole seconds, and a hard
+CPU limit set on the container still wins. A call that runs out of CPU gets a
+504 whose `X-Pytincture-Limit` header names `BFF_ISOLATED_CPU_SECONDS`.
+`trusted-thread` mode has no CPU limit and ignores the declaration.
 
 ### Browser waits
 
