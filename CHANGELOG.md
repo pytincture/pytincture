@@ -18,6 +18,12 @@ set when a release is published.
   `BFF_LIMIT_CEILINGS` optionally caps how far a declaration may raise one.
   Live microapps can only lower limits
   (#428).
+- `@bff_limits` can set a method's upload byte limit (`request_max_bytes`) and
+  upload timeout (`request_ingress_timeout_seconds`). A method that raises
+  either one has its callers signed in, authorized and checked by policy before
+  the body is read, so failed callers never send the larger body. A policy hook
+  can't read such a method's body. The live microapp manager now names each
+  declared limit above the host's, instead of reporting that the worker exited (#428).
 - Let generated Pyodide, compiled and MicroPython clients wait longer than 35
   seconds when the server timeout is longer. Pages supply the deployment's
   timeouts at load, so prebuilt clients follow changes without a rebuild.

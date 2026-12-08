@@ -19,6 +19,9 @@ _MIB = 1024 * 1024
 LIMITS: Mapping[str, _Limit] = {
     "request_max_depth": _Limit("BFF_REQUEST_MAX_DEPTH", "count"),
     "request_max_items": _Limit("BFF_REQUEST_MAX_ITEMS", "count"),
+    # Raising either upload limit moves authorization before the body is read.
+    "request_max_bytes": _Limit("BFF_REQUEST_MAX_BYTES", "bytes"),
+    "request_ingress_timeout_seconds": _Limit("BFF_REQUEST_INGRESS_TIMEOUT_SECONDS", "seconds"),
     "result_max_bytes": _Limit("BFF_RESULT_MAX_BYTES", "bytes"),
     "result_max_depth": _Limit("BFF_RESULT_MAX_DEPTH", "count"),
     "result_max_items": _Limit("BFF_RESULT_MAX_ITEMS", "count"),
@@ -91,6 +94,8 @@ class BFFCallLimits:
 
     request_max_depth: int
     request_max_items: int
+    request_max_bytes: int
+    request_ingress_timeout_seconds: float
     result_max_bytes: int
     result_max_depth: int
     result_max_items: int
@@ -111,13 +116,18 @@ class LimitPolicy:
         ceilings: Mapping[str, int | float],
         *,
         lower_only: bool = False,
+        hard_caps: Mapping[str, str] | None = None,
     ):
         # Looked up per call: global settings stay authoritative.
         self._global_value = global_value
         self._ceilings = dict(ceilings)
         self.lower_only = lower_only
+        # Settings no declaration may exceed, whatever the ceilings say, such
+        # as MAX_REQUEST_BODY_BYTES, which rejects larger bodies before any
+        # BFF limit applies.
+        self._hard_caps = dict(hard_caps or {})
 
-    def ceiling(self, name: str) -> int | float:
+    def _limit_ceiling(self, name: str) -> int | float:
         current = self._global_value(LIMITS[name].setting)
         if self.lower_only:
             return current
@@ -131,13 +141,26 @@ class LimitPolicy:
         # Without a ceiling, a declaration may raise the global value freely.
         return math.inf
 
+    def ceiling(self, name: str) -> int | float:
+        ceiling = self._limit_ceiling(name)
+        if name in self._hard_caps:
+            ceiling = min(ceiling, self._global_value(self._hard_caps[name]))
+        return ceiling
+
     def violations(self, operation: Mapping[str, Any]) -> list[str]:
-        """Describe each declared limit above its ceiling."""
-        return [
-            f"{name}={value} exceeds {self.ceiling(name)} ({LIMITS[name].setting})"
-            for name, value in operation.get("limits", {}).items()
-            if value > self.ceiling(name)
-        ]
+        """Describe each declared limit above its ceiling or hard cap."""
+        found = []
+        for name, value in operation.get("limits", {}).items():
+            if value <= self.ceiling(name):
+                continue
+            ceiling = self._limit_ceiling(name)
+            if value <= ceiling:  # Within the ceiling, so over the hard cap.
+                setting = self._hard_caps[name]
+                found.append(f"{name}={value} exceeds {self._global_value(setting)} "
+                             f"({setting}, the server's hard cap)")
+            else:
+                found.append(f"{name}={value} exceeds {ceiling} ({LIMITS[name].setting})")
+        return found
 
     def resolve(self, operation: Mapping[str, Any]) -> BFFCallLimits:
         declared = operation.get("limits", {})
