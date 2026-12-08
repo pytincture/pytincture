@@ -196,7 +196,7 @@ None block building. Two questions for Stephen, to raise on the PR:
   weakened to classical groups, "classical client" fails as it should.
   Nothing is left behind afterwards (no pods, containers or networks).
 
-### [ ] S-3: NLB + ECS template and offline validation
+### [x] S-3: NLB + ECS template and offline validation
 - Files: `deploy/pq-tls-nginx/template.yaml`, `deploy/pq-tls-nginx/pq-tls.guard`,
   `scripts/validate_pq_tls_template.py`, `tests/test_pq_tls_template.py`, and
   `.github/workflows/pq-tls-proxy.yml`.
@@ -228,8 +228,9 @@ None block building. Two questions for Stephen, to raise on the PR:
   the workflow.
 - Local checks 2026-12-08: the validator prints PASS for both. `pytest
   tests/test_pq_tls_template.py` gives 7 passed, and each mutation fails its
-  own rule. The full suite gives 1543 passed. The workflow's CI run is still
-  to come (it needs the PR); tick this step once it passes.
+  own rule. The full suite gives 1543 passed.
+- Done 2026-12-08: the `pq-tls-proxy` workflow passed on PR #448 (1m36s),
+  along with every other check on that PR.
 
 ### [x] S-4: ALB `prefer` mapping, switch-over and rollback
 - Files: `deploy/pq-tls-alb/README.md`.
