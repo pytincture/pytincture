@@ -12,6 +12,7 @@ from pytincture.backend import bff
 from pytincture.backend.bff import BFFRegistry, LIMIT_EXCEEDS_CEILING
 from pytincture.backend.bff_manifest import build_bff_manifest
 from pytincture.backend.limit_overrides import (
+    CEILING_REQUIRED,
     LIMITS,
     LimitPolicy,
     canonical_limit_ceilings,
@@ -161,7 +162,7 @@ def test_without_a_ceiling_a_declaration_may_raise_the_global_value():
     policy = LimitPolicy(values.__getitem__, {"result_max_bytes": 400})
     assert policy.violations({"limits": {"result_max_items": 202}}) == []
     assert policy.resolve({"limits": {"result_max_items": 202}}).result_max_items == 202
-    for name in LIMITS.keys() - {"result_max_bytes"}:
+    for name in LIMITS.keys() - {"result_max_bytes"} - CEILING_REQUIRED:
         if name.endswith("_max_depth"):
             continue
         assert policy.violations({"limits": {name: 10**9}}) == [], name
@@ -563,6 +564,66 @@ def test_the_request_body_limit_caps_declarations_whatever_the_ceiling():
         "request_max_bytes=41943040 exceeds 33554432 (BFF_REQUEST_MAX_BYTES)"]
     assert policy.violations({"limits": {"request_max_bytes": 16 * MIB}}) == []
     assert policy.ceiling("request_max_bytes") == 16 * MIB
+
+
+UPLOAD_SETTINGS = {**{limit.setting: 1000 for limit in LIMITS.values()},
+                   "BFF_REQUEST_MAX_BYTES": 8 * MIB, "BFF_REQUEST_INGRESS_TIMEOUT_SECONDS": 30.0,
+                   "MAX_REQUEST_BODY_BYTES": 16 * MIB}
+
+
+def upload_policy(ceilings):
+    return LimitPolicy(UPLOAD_SETTINGS.__getitem__, parse_limit_ceilings(ceilings),
+                       hard_caps={"request_max_bytes": "MAX_REQUEST_BODY_BYTES"})
+
+
+def test_raising_an_upload_limit_needs_its_own_ceiling_entry():
+    policy = upload_policy({"result_max_bytes": "1MiB"})  # an entry for another limit
+    assert policy.violations({"limits": {"request_max_bytes": 12 * MIB}}) == [
+        "request_max_bytes=12582912 exceeds 8388608 (BFF_REQUEST_MAX_BYTES); "
+        "raising it needs a request_max_bytes entry in BFF_LIMIT_CEILINGS"]
+    assert policy.violations({"limits": {"request_ingress_timeout_seconds": 60.0}}) == [
+        "request_ingress_timeout_seconds=60.0 exceeds 30.0 (BFF_REQUEST_INGRESS_TIMEOUT_SECONDS); "
+        "raising it needs a request_ingress_timeout_seconds entry in BFF_LIMIT_CEILINGS"]
+    # An ordinary limit still rises without a ceiling.
+    assert policy.violations({"limits": {"result_max_items": 2_000_000}}) == []
+
+
+def test_an_upload_ceiling_entry_allows_raising_up_to_it():
+    policy = upload_policy({"request_max_bytes": "12MiB", "request_ingress_timeout_seconds": 60})
+    raised = {"limits": {"request_max_bytes": 12 * MIB, "request_ingress_timeout_seconds": 60.0}}
+    assert policy.violations(raised) == []
+    limits = policy.resolve(raised)
+    assert (limits.request_max_bytes, limits.request_ingress_timeout_seconds) == (12 * MIB, 60.0)
+    over = {"limits": {"request_max_bytes": 12 * MIB + 1, "request_ingress_timeout_seconds": 61.0}}
+    assert len(policy.violations(over)) == 2
+
+
+def test_upload_limits_can_be_lowered_without_an_entry():
+    policy = upload_policy({})
+    lowered = {"limits": {"request_max_bytes": 1024, "request_ingress_timeout_seconds": 5.0}}
+    assert policy.violations(lowered) == []
+    limits = policy.resolve(lowered)
+    assert (limits.request_max_bytes, limits.request_ingress_timeout_seconds) == (1024, 5.0)
+
+
+def test_20_mib_fails_startup_without_a_ceiling(tmp_path):
+    # With ordinary limits free to rise, the upload rule and the hard cap both
+    # still stop a declaration the server could never accept.
+    write(tmp_path, UPLOADS.replace("12MiB", "20MiB"))
+    with pytest.raises(RuntimeError) as caught:
+        with client(tmp_path):
+            pass
+    assert "request_max_bytes=20971520 exceeds 8388608 (BFF_REQUEST_MAX_BYTES); raising it needs" in str(caught.value)
+
+
+def test_raising_the_upload_timeout_needs_a_ceiling_at_startup(tmp_path):
+    write(tmp_path, UPLOADS.replace('request_max_bytes="12MiB"', "request_ingress_timeout_seconds=60"))
+    with pytest.raises(RuntimeError) as caught:
+        with client(tmp_path):
+            pass
+    assert "request_ingress_timeout_seconds=60.0 exceeds" in str(caught.value)
+    with client(tmp_path, bff_limit_ceilings={"request_ingress_timeout_seconds": 60}):
+        pass
 
 
 def test_maximum_configurable_depth_is_safe(tmp_path):

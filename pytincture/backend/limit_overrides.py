@@ -32,6 +32,9 @@ LIMITS: Mapping[str, _Limit] = {
     "stream_idle_timeout_seconds": _Limit("BFF_STREAM_IDLE_TIMEOUT_SECONDS", "seconds"),
     "stream_write_timeout_seconds": _Limit("BFF_STREAM_WRITE_TIMEOUT_SECONDS", "seconds"),
 }
+# Raising these lets a caller hold an upload slot longer or send more, so they
+# can only be raised up to an explicit BFF_LIMIT_CEILINGS entry.
+CEILING_REQUIRED = frozenset({"request_max_bytes", "request_ingress_timeout_seconds"})
 # Depth checks recurse, so an operator ceiling must stay well inside Python's
 # recursion limit.
 _MAX_DEPTH_CEILING = 128
@@ -135,6 +138,8 @@ class LimitPolicy:
             # An operator ceiling caps declarations, and never invalidates the
             # deployment's own global value.
             return max(current, self._ceilings[name])
+        if name in CEILING_REQUIRED:
+            return current
         if name.endswith("_max_depth"):
             # Depth checks recurse, so the fixed cap still applies.
             return max(current, _MAX_DEPTH_CEILING)
@@ -158,6 +163,9 @@ class LimitPolicy:
                 setting = self._hard_caps[name]
                 found.append(f"{name}={value} exceeds {self._global_value(setting)} "
                              f"({setting}, the server's hard cap)")
+            elif name in CEILING_REQUIRED and name not in self._ceilings and not self.lower_only:
+                found.append(f"{name}={value} exceeds {ceiling} ({LIMITS[name].setting}); "
+                             f"raising it needs a {name} entry in BFF_LIMIT_CEILINGS")
             else:
                 found.append(f"{name}={value} exceeds {ceiling} ({LIMITS[name].setting})")
         return found

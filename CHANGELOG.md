@@ -21,7 +21,10 @@ set when a release is published.
 - `@bff_limits` can set a method's upload byte limit (`request_max_bytes`) and
   upload timeout (`request_ingress_timeout_seconds`). A method that raises
   either one has its callers signed in, authorized and checked by policy before
-  the body is read, so failed callers never send the larger body. A policy hook
+  the body is read, so failed callers never send the larger body. Raising
+  either one needs an entry for it in `BFF_LIMIT_CEILINGS`, and
+  `MAX_REQUEST_BODY_BYTES` stays the hard cap: a declaration above it fails at
+  startup. A policy hook
   can't read such a method's body. The live microapp manager now names each
   declared limit above the host's, instead of reporting that the worker exited (#428).
 - Let generated Pyodide, compiled and MicroPython clients wait longer than 35
