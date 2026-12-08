@@ -17,6 +17,10 @@ set when a release is published.
   stream limits per class or method. Methods can lower limits; raising one
   requires a `BFF_LIMIT_CEILINGS` entry. Live microapps can only lower limits
   (#428).
+- `@bff_limits(isolated_cpu_seconds=...)` sets the CPU-time limit of a method's
+  `isolated-process` child, within the same ceilings. A call that runs out of
+  CPU now returns 504 naming `BFF_ISOLATED_CPU_SECONDS`, instead of a generic
+  500 (#436).
 - Let generated Pyodide, compiled and MicroPython clients wait longer than 35
   seconds when the server timeout is longer. Pages supply the deployment's
   timeouts at load, so prebuilt clients follow a change to them without a
