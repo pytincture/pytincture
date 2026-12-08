@@ -38,6 +38,12 @@ set when a release is published.
   stream limits per class or method. Methods can lower limits; raising one
   requires a `BFF_LIMIT_CEILINGS` entry. Live microapps can only lower limits
   (#428).
+- `@bff_limits` can set a method's upload byte limit (`request_max_bytes`) and
+  upload timeout (`request_ingress_timeout_seconds`). A method that raises
+  either one has its callers signed in, authorized and checked by policy before
+  the body is read, so failed callers never send the larger body. A policy hook
+  can't read such a method's body. The live microapp manager now names each
+  declared limit above the host's, instead of reporting that the worker exited (#428).
 - `@bff_limits(isolated_cpu_seconds=...)` sets the CPU-time limit of a method's
   `isolated-process` child, within the same ceilings. A call that runs out of
   CPU now returns 504 naming `BFF_ISOLATED_CPU_SECONDS`, instead of a generic

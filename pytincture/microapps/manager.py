@@ -144,6 +144,30 @@ def _unpack_wheel(wheel, destination):
                     shutil.copyfileobj(source, output)
 
 
+def _release_limit_violations(site, distribution, config):
+    """Declared limits a release's BFFs set above this host's own values."""
+    from dataclasses import fields
+    from pytincture.backend.bff import BFFRegistry
+    from pytincture.backend.limit_overrides import LimitPolicy
+    from pytincture.packaged_apps import _load_distribution
+
+    found = [dist for dist in metadata.distributions(path=[str(site)])
+             if canonicalize_name(dist.metadata["Name"]) == canonicalize_name(distribution)]
+    if len(found) != 1:
+        raise ValueError("Microapp release distribution is missing from its site")
+    packaged = _load_distribution(found[0], expected_version=found[0].version)
+    host = {field.metadata["env"]: getattr(config, field.name)
+            for field in fields(config) if field.metadata.get("env")}
+    # Workers run with BFF_LIMITS_LOWER_ONLY, so the host's value is the ceiling.
+    policy = LimitPolicy(host.__getitem__, {}, lower_only=True)
+    registry = BFFRegistry(
+        str(packaged.modules_path),
+        prebuilt_manifest=str(packaged.bff_manifest) if packaged.bff_manifest else None,
+        limit_violations=policy.violations,
+    )
+    return sorted(registry.limit_violations)
+
+
 def _seal_site(site):
     for path in site.rglob("*"):
         path.chmod(0o555 if path.is_dir() else 0o444)
@@ -386,6 +410,12 @@ class LiveMicroappManager:
     async def _start_worker(self, key, release):
         import httpx
         directory = self.store / key
+        violations = await asyncio.to_thread(
+            _release_limit_violations, directory / "site", release["distribution"], self.config)
+        if violations:
+            raise ValueError(
+                f"Microapp {release['id']} release {release['version']} declares limits above "
+                "this host's:\n" + "\n".join(violations))
         if self.sandbox:
             undeclared = await asyncio.to_thread(
                 _release_undeclared_grants, directory / "site", release["distribution"],

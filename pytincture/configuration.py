@@ -19,7 +19,7 @@ from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
 from pytincture.backend.application_admission import canonical_application_admission
-from pytincture.backend.limit_overrides import canonical_limit_ceilings
+from pytincture.backend.limit_overrides import canonical_limit_ceilings, parse_limit_ceilings
 from pytincture.backend.safe_paths import validate_application_name
 from pytincture.backend.storage import validate_redis_url
 from pytincture.backend.microsoft import valid_microsoft_tenant_id
@@ -1244,6 +1244,10 @@ class PytinctureConfig:
             raise ValueError("saml_response_max_bytes must be greater than zero")
         if self.enable_saml_auth and self.saml_response_max_bytes > self.max_request_body_bytes:
             raise ValueError("saml_response_max_bytes cannot exceed max_request_body_bytes")
+        upload_ceiling = parse_limit_ceilings(self.bff_limit_ceilings).get("request_max_bytes")
+        if upload_ceiling is not None and upload_ceiling > self.max_request_body_bytes:
+            # The body middleware refuses anything larger before routing.
+            raise ValueError("bff_limit_ceilings request_max_bytes cannot exceed max_request_body_bytes")
         if min(
             self.saml_acs_rate_limit_attempts,
             self.saml_acs_rate_limit_window_seconds,

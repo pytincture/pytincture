@@ -92,7 +92,7 @@ def test_sizes(value, expected):
     {"result_max_items": "5"}, {"call_timeout_seconds": "5"},
     {"call_timeout_seconds": float("inf")}, {"call_timeout_seconds": float("nan")},
     {"call_timeout_seconds": 0}, {"call_timeout_seconds": True},
-    {"request_max_bytes": 1}, {"max_concurrency": 1},
+    {"request_ingress_max_queue": 1}, {"max_concurrency": 1},
 ])
 def test_invalid_limits_are_rejected_by_parser_and_decorator(limits):
     with pytest.raises(ValueError):
@@ -104,7 +104,7 @@ def test_invalid_limits_are_rejected_by_parser_and_decorator(limits):
 @pytest.mark.parametrize("decorator", [
     "@bff_limits", "@bff_limits()", "@bff_limits(5)",
     "@bff_limits(result_max_bytes=200 * 1024)", "@bff_limits(result_max_bytes=SIZE)",
-    "@bff_limits(**{'result_max_bytes': 5})", "@bff_limits(request_max_bytes=5)",
+    "@bff_limits(**{'result_max_bytes': 5})", "@bff_limits(max_concurrency=5)",
     "@bff_limits(result_max_items=5)\n    @bff_limits(result_max_bytes=5)",
 ])
 def test_invalid_declarations_reject_the_file(tmp_path, decorator):
@@ -489,6 +489,61 @@ def test_isolated_mode_applies_declared_result_limits(tmp_path):
         assert call(http, "slow").status_code == 504
 
 
+UPLOADS = """
+    @backend_for_frontend
+    class Demo:
+        def __init__(self, _user): pass
+        def plain(self, data: str): return len(data)
+        @bff_limits(request_max_bytes="1KiB")
+        def small(self, data: str): return len(data)
+        @bff_limits(request_max_bytes="12MiB")
+        def big(self, data: str): return len(data)
+"""
+
+
+def test_a_lowered_upload_limit_applies(tmp_path):
+    write(tmp_path, UPLOADS.replace('@bff_limits(request_max_bytes="12MiB")', ""))
+    with client(tmp_path) as http:
+        assert call(http, "plain", "x" * 2048).json() == 2048
+        response = call(http, "small", "x" * 2048)
+        assert response.status_code == 413
+        assert response.headers["x-pytincture-limit"] == "BFF_REQUEST_MAX_BYTES"
+        assert response.headers["x-pytincture-limit-value"] == "1024"
+
+
+def test_raising_the_upload_limit_needs_a_ceiling(tmp_path):
+    write(tmp_path, UPLOADS)
+    with pytest.raises(RuntimeError) as caught:
+        with client(tmp_path):
+            pass
+    assert "request_max_bytes=12582912 exceeds 8388608 (BFF_REQUEST_MAX_BYTES)" in str(caught.value)
+
+
+def test_an_upload_ceiling_cannot_exceed_the_request_body_limit():
+    with pytest.raises(ValueError, match="request_max_bytes cannot exceed max_request_body_bytes"):
+        PytinctureConfig(bff_limit_ceilings={"request_max_bytes": "32MiB"})
+    PytinctureConfig(bff_limit_ceilings={"request_max_bytes": "16MiB"})
+
+
+def test_a_declaration_above_the_request_body_limit_fails_startup(tmp_path):
+    write(tmp_path, UPLOADS.replace("12MiB", "20MiB"))
+    with pytest.raises(RuntimeError) as caught:
+        with client(tmp_path, bff_limit_ceilings={"request_max_bytes": "16MiB"}):
+            pass
+    assert "request_max_bytes=20971520 exceeds 16777216" in str(caught.value)
+
+
+def test_the_request_body_limit_caps_declarations_whatever_the_ceiling():
+    settings = {"BFF_REQUEST_MAX_BYTES": 8 * MIB, "MAX_REQUEST_BODY_BYTES": 16 * MIB}
+    policy = LimitPolicy(settings.__getitem__, {"request_max_bytes": 32 * MIB},
+                         hard_caps={"request_max_bytes": "MAX_REQUEST_BODY_BYTES"})
+    assert policy.violations({"limits": {"request_max_bytes": 20 * MIB}}) == [
+        "request_max_bytes=20971520 exceeds 16777216 (MAX_REQUEST_BODY_BYTES, the server's hard cap)"]
+    assert policy.violations({"limits": {"request_max_bytes": 40 * MIB}}) == [
+        "request_max_bytes=41943040 exceeds 33554432 (BFF_REQUEST_MAX_BYTES)"]
+    assert policy.violations({"limits": {"request_max_bytes": 16 * MIB}}) == []
+    assert policy.ceiling("request_max_bytes") == 16 * MIB
+
 CPU_BOUND = """
     import time
 
@@ -762,11 +817,47 @@ def test_microapps_can_only_lower_limits(tmp_path, seconds, allowed):
                 await manager.install("orders", backend, browser, approval_id="review")
                 assert len(manager.catalog()["apps"]) == 1
             else:
-                with pytest.raises(RuntimeError, match="Microapp worker exited"):
+                with pytest.raises(ValueError) as caught:
                     await manager.install("orders", backend, browser, approval_id="review")
+                assert str(caught.value) == (
+                    "Microapp orders release 0.1.0 declares limits above this host's:\n"
+                    "services.py:Data.read: call_timeout_seconds=60.0 exceeds 30.0 "
+                    "(BFF_CALL_TIMEOUT_SECONDS)")
                 assert manager.catalog() == {"schema": 1, "revision": 0, "apps": []}
-                logs = [path.read_text() for path in (tmp_path / "store").rglob("worker.log")]
-                assert any("exceed the deployment ceilings" in log for log in logs)
+                assert not list((tmp_path / "store").rglob("worker.log"))  # No worker started.
         finally:
             await manager.close()
+    asyncio.run(exercise())
+
+
+def test_a_host_restarted_with_a_lower_limit_names_the_release(tmp_path):
+    from test_live_microapps import artifacts, build_app_manifest, wheel
+    from pytincture.microapps import LiveMicroappManager
+
+    _backend, browser = artifacts(tmp_path)
+    root = tmp_path / "source-0.1.0"
+    (root / "services.py").write_text(
+        HEADER + "@backend_for_frontend\nclass Data:\n"
+        "    def __init__(self, _user): pass\n"
+        "    @bff_limits(call_timeout_seconds=50)\n"
+        "    def read(self): return 42\n"
+    )
+    build_app_manifest(root, "orders")
+    backend = wheel(tmp_path, "demo_backend", "0.1.0", {
+        "demo_backend/apps/" + path.name: path.read_text() for path in root.iterdir()
+    })
+
+    async def exercise():
+        first = LiveMicroappManager(tmp_path / "store", PytinctureConfig(bff_call_timeout_seconds=60))
+        await first.start()
+        try:
+            await first.install("orders", backend, browser, approval_id="review")
+        finally:
+            await first.close()
+        lowered = LiveMicroappManager(tmp_path / "store", PytinctureConfig())
+        with pytest.raises(ValueError, match=(
+                r"^Microapp orders release 0\.1\.0 declares limits above this host's:\n"
+                r"services\.py:Data\.read: call_timeout_seconds=50\.0 exceeds 30\.0 "
+                r"\(BFF_CALL_TIMEOUT_SECONDS\)$")):
+            await lowered.start()
     asyncio.run(exercise())

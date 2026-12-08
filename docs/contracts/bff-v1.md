@@ -282,7 +282,9 @@ are class/method paths relative to an extensionless module class-call server URL
 
 `@bff_limits` values come from the static manifest and apply after the operation
 is found and the caller is authorized for the application. Request bodies are
-still buffered under the global byte limit. Diagnostics keep the global setting
+buffered under the global byte limit, or a method's lower one, before the call is
+authorized. A method that raises `request_max_bytes` or
+`request_ingress_timeout_seconds` is authorized before its body is read. Diagnostics keep the global setting
 name and report the value that applied. See the
 [configuration reference](../configuration.md#per-method-bff-limits).
 

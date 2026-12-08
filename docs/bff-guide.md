@@ -64,6 +64,9 @@ timed-out synchronous work retains its slot until its worker thread actually
 finishes. Streaming responses—including a `StreamingResponse` returned by app
 code—are wrapped with item, byte, idle, and wall-time limits. Tune the
 `BFF_*` settings for the worker count and expected page-sized payloads.
+A method that takes large uploads can declare
+`@bff_limits(request_max_bytes="12MiB")`. Its callers are then checked before
+the body is read; see [uploads](configuration.md#uploads).
 In `isolated-process` mode each call's child also has a CPU-time limit. A
 CPU-bound method with a long timeout declares a matching
 `@bff_limits(isolated_cpu_seconds=...)`; see

@@ -1242,6 +1242,7 @@ BFF_LIMIT_POLICY = LimitPolicy(
     lambda setting: globals()[setting],
     parse_limit_ceilings(_PYTINCTURE_CONFIG.bff_limit_ceilings),
     lower_only=_PYTINCTURE_CONFIG.bff_limits_lower_only,
+    hard_caps={"request_max_bytes": "MAX_REQUEST_BODY_BYTES"},
 )
 _BFF_REGISTRY_STATE = BFFRegistry(
     BFF_REGISTRY_ROOT,
@@ -2629,11 +2630,15 @@ async def _canonical_bff_arguments(
         arguments = BFFArguments((), {})
     else:
         limits = _bff_call_limits(request)
+        if len(body) > limits.request_max_bytes:
+            # A method that lowered its limit; the body was read under the global one.
+            raise HTTPException(status_code=413, detail=limit_detail(
+                "BFF_REQUEST_MAX_BYTES", limits.request_max_bytes, len(body), "request parsing"))
         try:
             arguments = parse_bff_body(
                 body,
                 parameters=operation.get("parameters", ()),
-                max_bytes=BFF_REQUEST_MAX_BYTES,
+                max_bytes=limits.request_max_bytes,
                 max_depth=limits.request_max_depth,
                 max_items=limits.request_max_items,
             )
@@ -2646,13 +2651,7 @@ async def _canonical_bff_arguments(
     return arguments
 
 
-async def _buffer_bff_request_body(request: Request) -> bytes:
-    """Read one bounded BFF body before scarce execution admission."""
-
-    buffered = getattr(request.state, "bff_request_body", None)
-    if buffered is not None:
-        return buffered
-
+def _check_bff_content_length(request: Request, max_bytes: int) -> None:
     content_length = request.headers.get("content-length")
     if content_length:
         try:
@@ -2661,9 +2660,12 @@ async def _buffer_bff_request_body(request: Request) -> bytes:
             raise HTTPException(status_code=400, detail="Invalid Content-Length") from exc
         if declared_length < 0:
             raise HTTPException(status_code=400, detail="Invalid Content-Length")
-        if declared_length > BFF_REQUEST_MAX_BYTES:
-            raise HTTPException(status_code=413, detail=limit_detail("BFF_REQUEST_MAX_BYTES", BFF_REQUEST_MAX_BYTES, declared_length, "Content-Length"))
+        if declared_length > max_bytes:
+            raise HTTPException(status_code=413, detail=limit_detail("BFF_REQUEST_MAX_BYTES", max_bytes, declared_length, "Content-Length"))
 
+
+async def _acquire_bff_ingress(request: Request) -> None:
+    """Take this caller's upload slots; _release_bff_ingress gives them back."""
     peer = request.client.host if request.client is not None else "unknown"
     peer_key = str(peer)[:255]
     if not BFF_REQUEST_INGRESS_PEER_GATE.try_acquire(peer_key):
@@ -2684,44 +2686,52 @@ async def _buffer_bff_request_body(request: Request) -> bytes:
     except BaseException:
         BFF_REQUEST_INGRESS_PEER_GATE.release(peer_key)
         raise
+    request.state.bff_ingress_peer = peer_key
 
+
+def _release_bff_ingress(request: Request) -> None:
+    peer_key = getattr(request.state, "bff_ingress_peer", None)
+    if peer_key is None:
+        return
+    request.state.bff_ingress_peer = None
     try:
-        deadline = time.monotonic() + BFF_REQUEST_INGRESS_TIMEOUT_SECONDS
-        body = bytearray()
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise HTTPException(status_code=408, detail=limit_detail("BFF_REQUEST_INGRESS_TIMEOUT_SECONDS", BFF_REQUEST_INGRESS_TIMEOUT_SECONDS, None, "request buffering"))
-            try:
-                message = await asyncio.wait_for(request.receive(), timeout=remaining)
-            except asyncio.TimeoutError as exc:
-                raise HTTPException(
-                    status_code=408,
-                    detail=limit_detail("BFF_REQUEST_INGRESS_TIMEOUT_SECONDS", BFF_REQUEST_INGRESS_TIMEOUT_SECONDS, None, "request buffering"),
-                ) from exc
-            message_type = message.get("type")
-            if message_type == "http.disconnect":
-                raise HTTPException(
-                    status_code=400,
-                    detail="Client disconnected while sending BFF request body",
-                )
-            if message_type != "http.request":
-                continue
-            chunk = message.get("body", b"")
-            if len(body) + len(chunk) > BFF_REQUEST_MAX_BYTES:
-                raise HTTPException(
-                    status_code=413,
-                    detail=limit_detail("BFF_REQUEST_MAX_BYTES", BFF_REQUEST_MAX_BYTES, len(body) + len(chunk), "request buffering"),
-                )
-            body.extend(chunk)
-            if not message.get("more_body", False):
-                break
+        BFF_REQUEST_INGRESS_GATE.release()
     finally:
-        try:
-            BFF_REQUEST_INGRESS_GATE.release()
-        finally:
-            BFF_REQUEST_INGRESS_PEER_GATE.release(peer_key)
+        BFF_REQUEST_INGRESS_PEER_GATE.release(peer_key)
 
+
+async def _read_bff_request_body(request: Request, max_bytes: int, timeout_seconds: float) -> bytes:
+    """Read one bounded body while holding the upload slots."""
+    deadline = time.monotonic() + timeout_seconds
+    body = bytearray()
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise HTTPException(status_code=408, detail=limit_detail("BFF_REQUEST_INGRESS_TIMEOUT_SECONDS", timeout_seconds, None, "request buffering"))
+        try:
+            message = await asyncio.wait_for(request.receive(), timeout=remaining)
+        except asyncio.TimeoutError as exc:
+            raise HTTPException(
+                status_code=408,
+                detail=limit_detail("BFF_REQUEST_INGRESS_TIMEOUT_SECONDS", timeout_seconds, None, "request buffering"),
+            ) from exc
+        message_type = message.get("type")
+        if message_type == "http.disconnect":
+            raise HTTPException(
+                status_code=400,
+                detail="Client disconnected while sending BFF request body",
+            )
+        if message_type != "http.request":
+            continue
+        chunk = message.get("body", b"")
+        if len(body) + len(chunk) > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=limit_detail("BFF_REQUEST_MAX_BYTES", max_bytes, len(body) + len(chunk), "request buffering"),
+            )
+        body.extend(chunk)
+        if not message.get("more_body", False):
+            break
     buffered = bytes(body)
     request.state.bff_request_body = buffered
     # Preserve Starlette's normal Request.body() caching contract for policy
@@ -2729,6 +2739,24 @@ async def _buffer_bff_request_body(request: Request) -> bytes:
     request._body = buffered
     request._stream_consumed = True
     return buffered
+
+
+async def _buffer_bff_request_body(request: Request, limits: Optional[BFFCallLimits] = None) -> bytes:
+    """Read one bounded BFF body before scarce execution admission."""
+
+    buffered = getattr(request.state, "bff_request_body", None)
+    if buffered is not None:
+        return buffered
+    max_bytes = BFF_REQUEST_MAX_BYTES if limits is None else limits.request_max_bytes
+    timeout_seconds = (
+        BFF_REQUEST_INGRESS_TIMEOUT_SECONDS if limits is None else limits.request_ingress_timeout_seconds
+    )
+    _check_bff_content_length(request, max_bytes)
+    await _acquire_bff_ingress(request)
+    try:
+        return await _read_bff_request_body(request, max_bytes, timeout_seconds)
+    finally:
+        _release_bff_ingress(request)
 
 
 async def _receive_bounded_request_body(
@@ -2864,11 +2892,33 @@ def _release_bff_slot(request: Request) -> None:
         BFF_ADMISSION_GATE.release()
 
 
-async def _admit_bff_call(request: Request):
-    # Slow clients must finish their bounded upload before consuming an
-    # execution slot. This ingress deadline is intentionally separate from
-    # the BFF call deadline, which begins only after admission.
-    await _buffer_bff_request_body(request)
+def _requested_bff_operation(request: Request) -> Optional[Dict[str, Any]]:
+    """The operation a classcall URL names, from the in-memory registry, or None.
+
+    Admission runs before the request holds any slot or timeout, so this reads
+    no files. The handler confirms the operation against its source later,
+    inside the timed checks.
+    """
+    params = request.path_params
+    if not {"application", "file_path", "class_name", "function_name"} <= params.keys():
+        return None  # Not routed as a classcall (the MCP adapter).
+    identifier = _normalize_file_identifier(params["file_path"])
+    if not identifier:
+        return None
+    if not identifier.lower().endswith(".py"):
+        identifier += ".py"
+    return _BFF_REGISTRY_STATE.cached_operation(
+        os.path.abspath(get_modules_path()), identifier,
+        params["class_name"], params["function_name"],
+    )
+
+
+def _raises_upload_limits(limits: BFFCallLimits) -> bool:
+    return (limits.request_max_bytes > BFF_REQUEST_MAX_BYTES
+            or limits.request_ingress_timeout_seconds > BFF_REQUEST_INGRESS_TIMEOUT_SECONDS)
+
+
+async def _take_bff_execution_slot(request: Request) -> None:
     try:
         await BFF_ADMISSION_GATE.acquire()
     except AdmissionRejected as exc:
@@ -2880,9 +2930,59 @@ async def _admit_bff_call(request: Request):
     request.state.bff_slot_held = True
     request.state.bff_admitted_at = time.monotonic()
     request.state.bff_deadline = request.state.bff_admitted_at + BFF_CALL_TIMEOUT_SECONDS
+
+
+class _BodyNotYetRead(RuntimeError):
+    pass
+
+
+def _refuse_early_body_reads(request: Request) -> None:
+    def refuse(*_args, **_kwargs):
+        raise _BodyNotYetRead(
+            "The BFF request body is read after authorization for methods with a raised upload limit"
+        )
+    request.body = refuse
+    request.stream = refuse
+
+
+async def _admit_raised_upload(request: Request) -> None:
+    """After authorization: read the body under the method's limits, then admit."""
+    for name in ("body", "stream"):
+        request.__dict__.pop(name, None)
+    limits = request.state.bff_limits
+    try:
+        await _read_bff_request_body(
+            request, limits.request_max_bytes, limits.request_ingress_timeout_seconds)
+    finally:
+        _release_bff_ingress(request)
+    await _take_bff_execution_slot(request)
+    request.state.bff_deadline = request.state.bff_admitted_at + limits.call_timeout_seconds
+
+
+async def _admit_bff_call(request: Request):
+    # Slow clients must finish their bounded upload before consuming an
+    # execution slot. This ingress deadline is intentionally separate from
+    # the BFF call deadline, which begins only after admission.
+    operation = _requested_bff_operation(request)
+    limits = None if operation is None else BFF_LIMIT_POLICY.resolve(operation)
+    if limits is not None and _raises_upload_limits(limits) and request.method != "GET":
+        # A raised upload limit is only for callers who pass every check, so
+        # the handler authorizes first and calls _admit_raised_upload. The
+        # upload slots are held meanwhile, bounding callers in the checks.
+        _check_bff_content_length(request, limits.request_max_bytes)
+        await _acquire_bff_ingress(request)
+        request.state.bff_raised_upload = True
+        request.state.bff_admitted_at = time.monotonic()
+        request.state.bff_deadline = request.state.bff_admitted_at + BFF_CALL_TIMEOUT_SECONDS
+        _refuse_early_body_reads(request)
+    else:
+        # Lowered limits are safe to apply before authorization.
+        await _buffer_bff_request_body(request, limits)
+        await _take_bff_execution_slot(request)
     try:
         yield
     finally:
+        _release_bff_ingress(request)
         if getattr(request.state, "bff_stream_owns_slot", False):
             return
         deferred = getattr(request.state, "bff_deferred_task", None)
@@ -4467,6 +4567,9 @@ async def class_call(
 
     # Reject an impossible registry target before discovering the application
     # graph. Invalid class/method probes must not trigger an AST/glob scan.
+    # Admission used the in-memory registry; confirm the operation against its
+    # source here, inside the timed checks. Its limits are applied below, so a
+    # raised upload is read under the operation as it is now.
     operation = await _run_bff_thread_stage(
         request,
         _registered_bff_operation,
@@ -4541,9 +4644,9 @@ async def class_call(
 
     _validate_bff_browser_request(request)
     _validate_csrf(request, public_session_user or user)
-    arguments = await _canonical_bff_arguments(request, operation)
-    args = arguments.args
-    kwargs = arguments.kwargs
+    raised_upload = getattr(request.state, "bff_raised_upload", False)
+    if not raised_upload:
+        arguments = await _canonical_bff_arguments(request, operation)
     await _run_bff_thread_stage(request, _validate_bff_replay_token, request, public_session_user or user)
     policy = operation.get("policy", {})
     policy_hook = await _run_bff_thread_stage(
@@ -4613,6 +4716,13 @@ async def class_call(
             raise HTTPException(status_code=403, detail="BFF policy denied the operation")
         if policy_result is not None and policy_result is not True:
             raise RuntimeError("BFF policy hooks must return True, False, or None")
+
+    if raised_upload:
+        # Every check has passed: only now read the larger body.
+        await _admit_raised_upload(request)
+        arguments = await _canonical_bff_arguments(request, operation)
+    args = arguments.args
+    kwargs = arguments.kwargs
 
     def _as_streaming_response(result_obj, *, raw, media_type, child_stream=None):
         def log_stream_limit(violation):
