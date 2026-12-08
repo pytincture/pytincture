@@ -28,6 +28,8 @@ LIMITS: Mapping[str, _Limit] = {
     "stream_max_seconds": _Limit("BFF_STREAM_MAX_SECONDS", "seconds"),
     "stream_idle_timeout_seconds": _Limit("BFF_STREAM_IDLE_TIMEOUT_SECONDS", "seconds"),
     "stream_write_timeout_seconds": _Limit("BFF_STREAM_WRITE_TIMEOUT_SECONDS", "seconds"),
+    # CPU time for one isolated-process child; trusted-thread mode has no CPU limit.
+    "isolated_cpu_seconds": _Limit("BFF_ISOLATED_CPU_SECONDS", "seconds"),
 }
 # Depth checks recurse, so an operator ceiling must stay well inside Python's
 # recursion limit.
@@ -100,6 +102,7 @@ class BFFCallLimits:
     stream_max_seconds: float
     stream_idle_timeout_seconds: float
     stream_write_timeout_seconds: float
+    isolated_cpu_seconds: float
 
 
 class LimitPolicy:

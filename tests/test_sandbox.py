@@ -5,11 +5,12 @@ import hashlib
 import json
 import os
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from pytincture.backend.execution import IsolatedBFFInvocation, SandboxedBFFExecutor
+from pytincture.backend.execution import IsolatedBFFInvocation, IsolatedExecutionFailed, SandboxedBFFExecutor
 from pytincture.dataclass import get_bff_manifest
 
 
@@ -39,6 +40,10 @@ def _granted():
 @backend_for_frontend
 class Probe:
     def __init__(self, _user): pass
+
+    def spin(self):
+        while True:
+            pass
 
     def fork(self):
         try:
@@ -190,6 +195,16 @@ def invocation(path, member, *args, wall_time=10.0, stream=False):
         stream_limits={"max_bytes": 1 << 20, "max_items": 100, "max_depth": 8, "max_seconds": 30}
         if stream else None,
     )
+
+
+def test_a_per_call_cpu_limit_stops_a_sandboxed_call(sandbox, module):
+    # The fork server owns the child, so its SIGXCPU exit can't be read here:
+    # the call fails as an ordinary failure, well before the 10 s default.
+    started = time.monotonic()
+    with pytest.raises(IsolatedExecutionFailed):
+        sandbox.execute(replace(invocation(module, "spin", wall_time=20), cpu_seconds=1))
+    assert time.monotonic() - started < 8
+    assert sandbox.active_users == {}
 
 
 def call(executor, path, member, *args, wall_time=10.0):
