@@ -101,7 +101,8 @@ pytincture-build-bff-manifest \
 python -m pytincture.packaged_apps \
   --modules-path src/customer_orders/apps \
   --application orders \
-  --bff-manifest bff.json
+  --bff-manifest bff.json \
+  --sandbox sandbox.json        # optional: access a live microapp needs when sandboxed
 python -m build
 ```
 
@@ -114,7 +115,13 @@ all files in the dedicated app directory except generated Python bytecode and
 its own manifest. Keep build outputs, secrets and unrelated files outside it.
 
 The generated schema-1 document contains `application`, `requires_pytincture`,
-optional `bff_manifest`, and relative `files` mapped to SHA-256 digests. The wheel's
+optional `bff_manifest`, relative `files` mapped to SHA-256 digests, and optional
+`sandbox`. `sandbox` declares what a sandboxed live microapp asks the platform to
+grant. It takes the same keys as a grant: `read_paths`, `write_paths` (absolute),
+`environment` (variable names), `tcp_connect_ports` and `preload` (module names).
+See [sandboxing and declared access](live-microapps.md#sandboxing-and-declared-access).
+PyTincture versions before this one refuse a manifest with `sandbox`, so set
+`requires_pytincture` to match. The wheel's
 standard distribution metadata owns its name, version and Python dependencies.
 The loader requires exactly one `pytincture-app.json` in the selected distribution;
 use one distribution per packaged service/app for this initial implementation.
