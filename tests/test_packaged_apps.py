@@ -87,3 +87,43 @@ def test_bff_manifest_is_selected_explicitly(installed):
     (installed / "bff.json").write_text("{}")
     build_app_manifest(installed, "orders", bff_manifest="bff.json")
     assert load_packaged_app("customer-orders").bff_manifest == installed / "bff.json"
+
+
+DECLARED = {"read_paths": ["/srv/reports/"], "write_paths": [], "environment": ["API_URL"],
+            "tcp_connect_ports": [8000], "preload": ["demo_driver"]}
+
+
+def test_a_sandbox_declaration_round_trips(installed):
+    assert load_packaged_app("customer-orders").sandbox is None
+    assert "sandbox" not in json.loads((installed / "pytincture-app.json").read_text())
+    build_app_manifest(installed, "orders", sandbox=DECLARED)
+    declared = load_packaged_app("customer-orders").sandbox
+    assert declared.to_dict() == {**DECLARED, "read_paths": ["/srv/reports"]}
+
+
+@pytest.mark.parametrize("declaration, message", [
+    ({"read_paths": ["reports"]}, "sandbox paths must be absolute"),
+    ({"tcp_connect_ports": [0]}, "sandbox TCP ports must be integers"),
+    ({"network": True}, "unknown sandbox policy setting"),
+    ([], "a sandbox policy must be an object"),
+])
+def test_a_bad_declaration_is_refused(installed, declaration, message):
+    with pytest.raises(ValueError, match=message):
+        build_app_manifest(installed, "orders", sandbox=declaration)
+    path = installed / "pytincture-app.json"
+    doc = json.loads(path.read_text())
+    doc["sandbox"] = declaration
+    path.write_text(json.dumps(doc))
+    with pytest.raises(ValueError, match=message):
+        load_packaged_app("customer-orders")
+
+
+def test_the_command_line_writes_the_declaration(installed, tmp_path, monkeypatch):
+    from pytincture import packaged_apps
+
+    request = tmp_path / "sandbox.json"
+    request.write_text(json.dumps({"environment": ["API_URL"]}))
+    monkeypatch.setattr("sys.argv", ["packaged_apps", "--modules-path", str(installed),
+                                     "--application", "orders", "--sandbox", str(request)])
+    packaged_apps.main()
+    assert load_packaged_app("customer-orders").sandbox.environment == ("API_URL",)

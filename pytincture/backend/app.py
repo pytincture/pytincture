@@ -25,6 +25,7 @@ from datetime import datetime
 from email.utils import formatdate
 from typing import (
     Any,
+    Awaitable,
     Callable,
     Dict,
     List,
@@ -122,6 +123,10 @@ from pytincture.backend.execution import (
     IsolatedExecutionRejected,
     IsolatedExecutionTimeout,
     ProcessIsolatedBFFExecutor,
+    SandboxedBFFExecutor,
+)
+from pytincture.backend.platform_context import (
+    _set_platform_permissions,
 )
 from pytincture.backend.mcp import (
     MCPToolSpec,
@@ -4419,6 +4424,44 @@ async def _bounded_bff_result(
     return Response(content=payload, media_type="application/json")
 
 
+async def _open_stream_unless_disconnected(request: Request, open_stream: Callable[[], Awaitable[Any]]):
+    """Open an isolated child's stream, cancelling it if the browser leaves first.
+
+    The request body is already read, so the next ASGI message is the
+    disconnect. MCP calls feed a fake disconnect after their body, so they are
+    not watched.
+    """
+    if request.scope.get("pytincture.mcp_user") is not None:
+        return await open_stream()
+
+    async def disconnected() -> None:
+        while (await request.receive()).get("type") != "http.disconnect":
+            pass
+
+    opening = asyncio.ensure_future(open_stream())
+    watching = asyncio.ensure_future(disconnected())
+    try:
+        await asyncio.wait({opening, watching}, return_when=asyncio.FIRST_COMPLETED)
+    except BaseException:
+        watching.cancel()
+        opening.cancel()
+        opening.add_done_callback(_close_unwanted_stream)
+        raise
+    watching.cancel()
+    if not opening.done():
+        opening.cancel()
+        await asyncio.wait({opening})
+        _close_unwanted_stream(opening)
+        raise HTTPException(status_code=400, detail="Client disconnected before the BFF stream started")
+    return opening.result()
+
+
+def _close_unwanted_stream(opening: asyncio.Future) -> None:
+    # A stream that opened just as it was cancelled still holds a child.
+    if not opening.cancelled() and opening.exception() is None:
+        asyncio.ensure_future(opening.result().aclose())
+
+
 def _isolated_bff_subject(request: Request, user: Any) -> str:
     identity: list[str]
     if isinstance(user, dict) and user.get("is_authenticated") is True:
@@ -4468,6 +4511,10 @@ async def class_call(
         validate_application_name(application)
     except ValueError:
         raise HTTPException(status_code=404, detail="Application not found")
+    # Set only by a private microapp worker hop; browsers cannot supply it.
+    # This request's task owns the context, so the value cannot leak.
+    platform_permissions = request.scope.get("pytincture.platform_permissions")
+    _set_platform_permissions(platform_permissions)
 
     # Determine if this call is allowed without auth.
     normalized_identifier = _normalize_file_identifier(file_path)
@@ -4677,12 +4724,66 @@ async def class_call(
     args = arguments.args
     kwargs = arguments.kwargs
 
-    if BFF_EXECUTION_MODE == "isolated-process":
-        if operation.get("stream", {}).get("enabled"):
-            raise HTTPException(
-                status_code=501,
-                detail="Streaming BFF operations require trusted execution mode",
+    def _as_streaming_response(result_obj, *, raw, media_type, child_stream=None):
+        def log_stream_limit(violation):
+            structured_log(
+                logger, logging.WARNING, "bff.stream.limit_exceeded",
+                correlation_id=getattr(request.state, "correlation_id", ""),
+                setting=violation.setting, limit=violation.limit,
+                observed=violation.observed, stage=violation.stage,
             )
+
+        def log_stream_finish(reason, output_bytes):
+            if child_stream is not None:
+                # The child checks its own limits first and reports a crash
+                # by failing; neither reaches the shared stream loop.
+                if child_stream.failed:
+                    reason = "failed"
+                elif reason == "complete" and child_stream.limit_violation is not None:
+                    violation = child_stream.limit_violation
+                    reason = ("item-limit" if violation.setting.endswith("_MAX_ITEMS")
+                              else "depth-limit" if violation.setting.endswith("_MAX_DEPTH")
+                              else "byte-limit")
+                    log_stream_limit(violation)
+            timed_setting = {
+                "timeout": ("BFF_STREAM_MAX_SECONDS", limits.stream_max_seconds),
+                "idle-timeout": ("BFF_STREAM_IDLE_TIMEOUT_SECONDS", limits.stream_idle_timeout_seconds),
+                "write-timeout": ("BFF_STREAM_WRITE_TIMEOUT_SECONDS", limits.stream_write_timeout_seconds),
+            }.get(reason)
+            if timed_setting:
+                log_stream_limit(LimitViolation(timed_setting[0], timed_setting[1], None, "streaming"))
+            structured_log(
+                logger,
+                logging.INFO,
+                "bff.stream.finish",
+                correlation_id=getattr(request.state, "correlation_id", ""),
+                module=request_identifier_with_ext,
+                class_name=class_name,
+                function_name=function_name,
+                reason=reason,
+                output_bytes=output_bytes,
+            )
+            _release_bff_slot(request)
+
+        response = as_streaming_response(
+            result_obj,
+            raw=raw,
+            media_type=media_type,
+            max_seconds=limits.stream_max_seconds,
+            max_bytes=limits.stream_max_bytes,
+            max_items=limits.stream_max_items,
+            idle_timeout_seconds=limits.stream_idle_timeout_seconds,
+            write_timeout_seconds=limits.stream_write_timeout_seconds,
+            max_depth=limits.result_max_depth,
+            on_limit=log_stream_limit,
+            on_finish=log_stream_finish,
+        )
+        request.state.bff_stream_owns_slot = True
+        return response
+
+    if BFF_EXECUTION_MODE in {"isolated-process", "sandboxed-process"}:
+        stream_spec = operation.get("stream", {})
+        streaming_operation = bool(stream_spec.get("enabled"))
         invocation = IsolatedBFFInvocation(
             module_path=module_file_path,
             modules_root=modules_root,
@@ -4694,13 +4795,31 @@ async def class_call(
             args=tuple(args),
             kwargs=dict(kwargs),
             subject=_isolated_bff_subject(request, user),
+            platform_permissions=platform_permissions,
             wall_time_seconds=_remaining_bff_seconds(request),
             result_max_bytes=limits.result_max_bytes,
             result_max_depth=limits.result_max_depth,
             result_max_items=limits.result_max_items,
+            stream_limits={
+                "max_bytes": limits.stream_max_bytes,
+                "max_items": limits.stream_max_items,
+                "max_depth": limits.result_max_depth,
+                "max_seconds": limits.stream_max_seconds,
+            } if streaming_operation else None,
+            raw=bool(stream_spec.get("raw", False)),
             cpu_seconds=limits.isolated_cpu_seconds,
         )
         try:
+            if streaming_operation:
+                child_stream = await _open_stream_unless_disconnected(
+                    request, lambda: BFF_ISOLATED_EXECUTOR.open_stream(invocation))
+                # The child serialized each record; forward its bytes as they are.
+                return _as_streaming_response(
+                    child_stream,
+                    raw=True,
+                    media_type=stream_spec.get("media_type") or "text/event-stream",
+                    child_stream=child_stream,
+                )
             payload = await _run_bff_thread_stage(
                 request,
                 BFF_ISOLATED_EXECUTOR.execute,
@@ -4761,56 +4880,11 @@ async def class_call(
     is_coroutine_function = inspect.iscoroutinefunction(function_obj)
 
     if callable(func):
-        def _as_streaming_response(result_obj):
-            def log_stream_limit(violation):
-                structured_log(
-                    logger, logging.WARNING, "bff.stream.limit_exceeded",
-                    correlation_id=getattr(request.state, "correlation_id", ""),
-                    setting=violation.setting, limit=violation.limit,
-                    observed=violation.observed, stage=violation.stage,
-                )
-
-            def log_stream_finish(reason, output_bytes):
-                timed_setting = {
-                    "timeout": ("BFF_STREAM_MAX_SECONDS", limits.stream_max_seconds),
-                    "idle-timeout": ("BFF_STREAM_IDLE_TIMEOUT_SECONDS", limits.stream_idle_timeout_seconds),
-                    "write-timeout": ("BFF_STREAM_WRITE_TIMEOUT_SECONDS", limits.stream_write_timeout_seconds),
-                }.get(reason)
-                if timed_setting:
-                    log_stream_limit(LimitViolation(timed_setting[0], timed_setting[1], None, "streaming"))
-                structured_log(
-                    logger,
-                    logging.INFO,
-                    "bff.stream.finish",
-                    correlation_id=getattr(request.state, "correlation_id", ""),
-                    module=request_identifier_with_ext,
-                    class_name=class_name,
-                    function_name=function_name,
-                    reason=reason,
-                    output_bytes=output_bytes,
-                )
-                _release_bff_slot(request)
-
-            response = as_streaming_response(
-                result_obj,
-                raw=streaming_raw,
-                media_type=streaming_media_type,
-                max_seconds=limits.stream_max_seconds,
-                max_bytes=limits.stream_max_bytes,
-                max_items=limits.stream_max_items,
-                idle_timeout_seconds=limits.stream_idle_timeout_seconds,
-                write_timeout_seconds=limits.stream_write_timeout_seconds,
-                max_depth=limits.result_max_depth,
-                on_limit=log_stream_limit,
-                on_finish=log_stream_finish,
-            )
-            request.state.bff_stream_owns_slot = True
-            return response
 
         # Execute the target callable
         if is_async_gen_function:
             if is_streaming:
-                return _as_streaming_response(func(*args, **kwargs))
+                return _as_streaming_response(func(*args, **kwargs), raw=streaming_raw, media_type=streaming_media_type)
 
             async def collect_items():
                 result = func(*args, **kwargs)
@@ -4901,7 +4975,7 @@ async def class_call(
             result = await _run_bff_thread_stage(request, func, *args, **kwargs)
 
         if is_streaming or isinstance(result, StreamingResponse):
-            return _as_streaming_response(result)
+            return _as_streaming_response(result, raw=streaming_raw, media_type=streaming_media_type)
 
         return await _bounded_bff_result(
             request,
@@ -5697,8 +5771,28 @@ if PUBLIC_ASSET_MAX_QUEUE < 0:
     raise RuntimeError("PYTINCTURE_PUBLIC_ASSET_MAX_QUEUE cannot be negative")
 if PUBLIC_WIDGET_WHEEL_MAX_QUEUE < 0:
     raise RuntimeError("PYTINCTURE_WIDGET_WHEEL_MAX_QUEUE cannot be negative")
-if BFF_EXECUTION_MODE not in {"trusted-thread", "isolated-process"}:
-    raise RuntimeError("BFF_EXECUTION_MODE must be trusted-thread or isolated-process")
+if BFF_EXECUTION_MODE not in {"trusted-thread", "isolated-process", "sandboxed-process"}:
+    raise RuntimeError("BFF_EXECUTION_MODE must be trusted-thread, isolated-process or sandboxed-process")
+BFF_SANDBOX_SCRATCH_PATH = os.getenv("BFF_SANDBOX_SCRATCH_PATH") or None
+BFF_SANDBOX_POLICY = os.getenv("BFF_SANDBOX_POLICY") or None
+BFF_SANDBOX_IMPORT_PATHS = os.getenv("BFF_SANDBOX_IMPORT_PATHS") or None
+
+
+def _positive_int_setting(name: str, default: int) -> int:
+    raw = os.getenv(name, str(default))
+    try:
+        value = int(raw)
+    except ValueError:
+        raise RuntimeError(f"{name} must be a positive integer") from None
+    if value <= 0:
+        raise RuntimeError(f"{name} must be a positive integer")
+    return value
+
+
+BFF_SANDBOX_SCRATCH_MAX_BYTES = _positive_int_setting("BFF_SANDBOX_SCRATCH_MAX_BYTES", 128 * 1024 * 1024)
+BFF_SANDBOX_SCRATCH_MAX_FILES = _positive_int_setting("BFF_SANDBOX_SCRATCH_MAX_FILES", 10_000)
+if BFF_EXECUTION_MODE == "sandboxed-process" and not BFF_SANDBOX_SCRATCH_PATH:
+    raise RuntimeError("BFF_EXECUTION_MODE=sandboxed-process requires BFF_SANDBOX_SCRATCH_PATH")
 if BFF_ISOLATED_MAX_PER_USER > BFF_ISOLATED_MAX_CONCURRENCY:
     raise RuntimeError("BFF_ISOLATED_MAX_PER_USER cannot exceed isolated concurrency")
 BFF_ADMISSION_GATE = AsyncAdmissionGate(
@@ -5764,7 +5858,7 @@ PUBLIC_WIDGET_WHEEL_RATE_LIMITER = SlidingWindowRateLimiter(
     PUBLIC_WIDGET_WHEEL_RATE_LIMIT_ATTEMPTS,
     PUBLIC_WIDGET_WHEEL_RATE_LIMIT_WINDOW_SECONDS,
 )
-BFF_ISOLATED_EXECUTOR = ProcessIsolatedBFFExecutor(
+_BFF_EXECUTOR_OPTIONS = dict(
     max_concurrency=BFF_ISOLATED_MAX_CONCURRENCY,
     max_per_user=BFF_ISOLATED_MAX_PER_USER,
     cpu_seconds=BFF_ISOLATED_CPU_SECONDS,
@@ -5772,7 +5866,18 @@ BFF_ISOLATED_EXECUTOR = ProcessIsolatedBFFExecutor(
     result_max_bytes=BFF_RESULT_MAX_BYTES,
     result_max_depth=BFF_RESULT_MAX_DEPTH,
     result_max_items=BFF_RESULT_MAX_ITEMS,
-) if BFF_EXECUTION_MODE == "isolated-process" else None
+)
+if BFF_EXECUTION_MODE == "sandboxed-process":
+    BFF_ISOLATED_EXECUTOR = SandboxedBFFExecutor(
+        scratch_path=BFF_SANDBOX_SCRATCH_PATH, policy=BFF_SANDBOX_POLICY,
+        scratch_max_bytes=BFF_SANDBOX_SCRATCH_MAX_BYTES,
+        scratch_max_files=BFF_SANDBOX_SCRATCH_MAX_FILES,
+        import_paths=BFF_SANDBOX_IMPORT_PATHS, **_BFF_EXECUTOR_OPTIONS
+    )
+elif BFF_EXECUTION_MODE == "isolated-process":
+    BFF_ISOLATED_EXECUTOR = ProcessIsolatedBFFExecutor(**_BFF_EXECUTOR_OPTIONS)
+else:
+    BFF_ISOLATED_EXECUTOR = None
 ENABLE_BFF_REPLAY_TOKENS = os.getenv("ENABLE_BFF_REPLAY_TOKENS", "false").lower() == "true"
 BFF_REPLAY_TOKEN_BATCH_SIZE = int(os.getenv("BFF_REPLAY_TOKEN_BATCH_SIZE", "12"))
 BFF_REPLAY_TOKEN_LOW_WATERMARK = int(os.getenv("BFF_REPLAY_TOKEN_LOW_WATERMARK", "3"))

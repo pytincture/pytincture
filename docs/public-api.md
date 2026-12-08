@@ -413,12 +413,15 @@ to the microapp context transport. The matching CLI is
 `pytincture-build-microapp-browser`; see the
 [build contract and limits](live-microapps.md#generate-the-browser-wheel).
 
-`pytincture.microapps.LiveMicroappManager(store, config)` owns a persistent local
+`pytincture.microapps.LiveMicroappManager(store, config, sandbox=True)` owns a persistent local
 environment catalog and versioned BFF processes. `start()`/`close()` manage its
 lifetime; `install(app_id, backend, browser, approval_id=..., dependencies=())`
 stages approved artifacts and activates after health readiness. `activate(app_id,
 release_id)` selects an installed version. `WheelArtifact(path, sha256)` and
 `BrowserArtifact(wheel, entrypoint, runtime_version="0.29.3")` describe its inputs.
+BFF calls run sandboxed unless `sandbox=False`; `install(..., sandbox_policy=...)`
+grants a release access its manifest declares, and `read_sandbox_request(backend)`
+returns that declaration for review.
 `create_microapp_host(base_app, manager, authorize=...)` wraps an existing ASGI app
 with authorized catalog, browser-wheel and BFF proxy routes. With this manager it
 has no install HTTP endpoint. The browser client is `window.createPytinctureMicroappClient(options)` or the

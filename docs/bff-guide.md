@@ -154,6 +154,29 @@ iterable only from a method declared with `@bff_stream()`.
 The default stream framing is newline-delimited JSON. Use `@bff_stream(raw=True,
 media_type=...)` only when the method yields correctly encoded bytes/text.
 
+### Streams in isolated and sandboxed modes
+
+With `BFF_EXECUTION_MODE=isolated-process` or `sandboxed-process`, a
+`@bff_stream` method runs in its own child process for the whole stream and
+holds that child's admission slot until the stream ends. The child serializes
+each item exactly as trusted mode would, so response bodies and headers are the
+same in every mode. The worker forwards the bytes and applies the usual stream
+limits and timeouts; the child also stops at the item and byte limits.
+
+- **Limits** end the stream normally, as in trusted mode: the client gets every
+  item sent so far and `bff.stream.finish` logs the reason.
+- **A crash** (an exception in the generator, or the child dying) cuts the
+  response off, like a trusted generator that raises. Nothing about the error
+  leaves the child; the finish log says `reason=failed`.
+- **Ending early** (a disconnect, a timeout or a limit) stops the child: SIGTERM,
+  then SIGKILL after 0.5 s.
+- **CPU time:** `BFF_ISOLATED_CPU_SECONDS` covers the whole stream, not each
+  item. Raise it for methods that compute for a long time while streaming. A
+  sandboxed child also has a hard deadline of the call timeout plus
+  `BFF_STREAM_MAX_SECONDS` plus 5 s, in case its worker dies.
+- A method that returns a `StreamingResponse` object fails in these modes. Yield
+  the items instead.
+
 The normative transport, error, authentication, and compatibility rules are
 in the [BFF v1 contract](contracts/bff-v1.md).
 

@@ -49,11 +49,83 @@ def artifacts(tmp_path, version="0.1.0", value=42):
     return backend, BrowserArtifact(browser, "demo_live_ui:mount")
 
 
+
+STREAM_BFF = """import os, time
+from pytincture.dataclass import backend_for_frontend, bff_stream
+from pytincture.microapps import sandbox_grants
+
+@backend_for_frontend
+class Feed:
+    def __init__(self, _user): pass
+
+    def value(self):
+        return 7
+
+    @bff_stream()
+    def gated(self):
+        # Gate files live in a folder the platform granted this release.
+        os.chdir(sandbox_grants()['write_paths'][0])
+        with open('pids', 'a') as pids:
+            pids.write(str(os.getpid()) + chr(10))
+        yield 'first'
+        open('waiting', 'w').close()
+        deadline = time.monotonic() + 60
+        while not os.path.exists('go') and time.monotonic() < deadline:
+            time.sleep(0.05)
+        yield 'second'
+"""
+STREAM_UI = """import js
+from pyodide.ffi import create_proxy
+from streams import Feed
+
+async def mount(context):
+    root = context.root
+    def show(text):
+        root.textContent = text
+
+    async def full():
+        seen = []
+        async for item in Feed().gated():
+            seen.append(item)
+            show('Stream: ' + ' '.join(seen))
+        show('Stream: ' + ' '.join(seen) + ' (done)')
+
+    async def early():
+        stream = Feed().gated()
+        first = await stream.__anext__()
+        await stream.aclose()
+        show('Closed after ' + first)
+
+    async def ordinary():
+        show('Value: ' + str(await Feed().value_async()))
+
+    js.feedFull = create_proxy(full)
+    js.feedEarly = create_proxy(early)
+    js.feedOrdinary = create_proxy(ordinary)
+    show('Feed ready')
+"""
+
+
+def stream_artifacts(tmp_path, sandbox=None):
+    """A sandboxed stream app whose browser wheel comes from the real builder."""
+    from pytincture.microapps.browser_wheel import build_browser_wheel
+    root = tmp_path / "stream-source"
+    root.mkdir()
+    (root / "feed.py").write_text("from client import mount\n")
+    (root / "client.py").write_text(STREAM_UI)
+    (root / "streams.py").write_text(STREAM_BFF)
+    build_app_manifest(root, "feed", sandbox=sandbox)
+    backend = wheel(tmp_path, "feed_backend", "0.1.0",
+                    {"feed_backend/apps/" + p.name: p.read_text() for p in root.iterdir()})
+    browser = build_browser_wheel(backend, tmp_path / "stream-public", namespace="feed_live_ui",
+                                  entrypoint="client:mount")
+    return backend, browser
+
 def test_install_while_host_and_client_are_running_and_restart(tmp_path):
     backend, browser = artifacts(tmp_path)
     async def exercise():
         config = PytinctureConfig(modules_path=str(tmp_path))
-        manager = LiveMicroappManager(tmp_path / "store", config)
+        manager = LiveMicroappManager(tmp_path / "store", config, sandbox=False)
         host = create_microapp_host(create_app(config), manager, authorize=lambda scope, app: True)
         await manager.start()
         try:
@@ -76,7 +148,7 @@ def test_install_while_host_and_client_are_running_and_restart(tmp_path):
                 assert manager.catalog()["revision"] == 1
         finally:
             await manager.close()
-        restored = LiveMicroappManager(tmp_path / "store", config)
+        restored = LiveMicroappManager(tmp_path / "store", config, sandbox=False)
         await restored.start()
         try:
             assert restored.catalog()["apps"][0]["release"] == release["release"]
@@ -87,7 +159,7 @@ def test_install_while_host_and_client_are_running_and_restart(tmp_path):
 
 def test_catalog_and_artifacts_require_environment_authorization(tmp_path):
     async def exercise():
-        manager = LiveMicroappManager(tmp_path / "store", PytinctureConfig())
+        manager = LiveMicroappManager(tmp_path / "store", PytinctureConfig(), sandbox=False)
         host = create_microapp_host(create_app(), manager, authorize=lambda scope, app: False)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=host), base_url="http://127.0.0.1") as client:
             response = await client.get("/_microapps/catalog")
@@ -99,7 +171,7 @@ def test_catalog_and_artifacts_require_environment_authorization(tmp_path):
 def test_rejected_artifact_does_not_activate_or_change_catalog(tmp_path):
     backend, browser = artifacts(tmp_path)
     async def exercise():
-        manager = LiveMicroappManager(tmp_path / "store", PytinctureConfig())
+        manager = LiveMicroappManager(tmp_path / "store", PytinctureConfig(), sandbox=False)
         await manager.start()
         try:
             with pytest.raises(ValueError, match="SHA-256"):
@@ -114,7 +186,7 @@ def test_versions_keep_old_bff_routes_working(tmp_path):
     first, first_ui = artifacts(tmp_path)
     second, second_ui = artifacts(tmp_path, "0.2.0", 99)
     async def exercise():
-        manager = LiveMicroappManager(tmp_path / "store", PytinctureConfig())
+        manager = LiveMicroappManager(tmp_path / "store", PytinctureConfig(), sandbox=False)
         host = create_microapp_host(create_app(), manager, authorize=lambda scope, app: True)
         await manager.start()
         try:
@@ -137,7 +209,7 @@ def test_versions_keep_old_bff_routes_working(tmp_path):
 def test_not_ready_does_not_publish_release(tmp_path, monkeypatch):
     backend, browser = artifacts(tmp_path)
     async def exercise():
-        manager = LiveMicroappManager(tmp_path / "store", PytinctureConfig())
+        manager = LiveMicroappManager(tmp_path / "store", PytinctureConfig(), sandbox=False)
         await manager.start()
         async def not_ready(key, release):
             raise RuntimeError("not ready")
@@ -154,8 +226,8 @@ def test_not_ready_does_not_publish_release(tmp_path, monkeypatch):
 
 def test_only_one_controller_can_own_a_store(tmp_path):
     async def exercise():
-        first = LiveMicroappManager(tmp_path, PytinctureConfig())
-        second = LiveMicroappManager(tmp_path, PytinctureConfig())
+        first = LiveMicroappManager(tmp_path, PytinctureConfig(), sandbox=False)
+        second = LiveMicroappManager(tmp_path, PytinctureConfig(), sandbox=False)
         await first.start()
         try:
             with pytest.raises(RuntimeError, match="controller"):
@@ -170,7 +242,7 @@ def test_only_one_controller_can_own_a_store(tmp_path):
 def test_catalog_filters_unauthorized_app_and_denies_its_bff(tmp_path):
     backend, browser = artifacts(tmp_path)
     async def exercise():
-        manager = LiveMicroappManager(tmp_path / "store", PytinctureConfig())
+        manager = LiveMicroappManager(tmp_path / "store", PytinctureConfig(), sandbox=False)
         host = create_microapp_host(create_app(), manager, authorize=lambda scope, app: app is None)
         await manager.start()
         try:
@@ -196,7 +268,7 @@ def test_catalog_save_failure_preserves_previous_release(tmp_path, monkeypatch):
     first, first_ui = artifacts(tmp_path)
     second, second_ui = artifacts(tmp_path, "0.2.0", 99)
     async def exercise():
-        manager = LiveMicroappManager(tmp_path / "store", PytinctureConfig())
+        manager = LiveMicroappManager(tmp_path / "store", PytinctureConfig(), sandbox=False)
         await manager.start()
         try:
             old = await manager.install("orders", first, first_ui, approval_id="review-1")
@@ -223,7 +295,7 @@ def test_platform_login_and_csrf_work_across_worker_boundary(tmp_path):
             session_secret=secrets.token_urlsafe(32),
             environment={'ALLOWED_EMAILS': 'person@example.com'})
         base = create_app(config)
-        manager = LiveMicroappManager(tmp_path / 'store', config)
+        manager = LiveMicroappManager(tmp_path / 'store', config, sandbox=False)
         host = create_microapp_host(base, manager, authorize=lambda scope, app: True)
         await manager.start()
         try:
@@ -255,7 +327,7 @@ def test_live_worker_supports_readonly_modules_hardening(tmp_path):
     source.chmod(0o555)
     async def exercise():
         config = PytinctureConfig(modules_path=str(source), require_readonly_modules_path=True)
-        manager = LiveMicroappManager(tmp_path / 'store', config)
+        manager = LiveMicroappManager(tmp_path / 'store', config, sandbox=False)
         await manager.start()
         try:
             item = await manager.install('orders', backend, browser, approval_id='review')
@@ -274,7 +346,7 @@ def test_mismatched_wheel_metadata_rejects_without_hanging(tmp_path):
     renamed = tmp_path / 'different_name-0.1.0-py3-none-any.whl'
     shutil.copyfile(backend.path, renamed)
     async def exercise():
-        manager = LiveMicroappManager(tmp_path / 'store', PytinctureConfig())
+        manager = LiveMicroappManager(tmp_path / 'store', PytinctureConfig(), sandbox=False)
         await manager.start()
         try:
             with pytest.raises(ValueError, match='matching distribution'):
@@ -283,4 +355,470 @@ def test_mismatched_wheel_metadata_rejects_without_hanging(tmp_path):
             assert manager.catalog()['revision'] == 0
         finally:
             await manager.close()
+    asyncio.run(exercise())
+
+
+def _landlock_abi():
+    try:
+        from pytincture.backend.sandbox import landlock_abi
+        return landlock_abi()
+    except Exception:  # noqa: BLE001 - any failure means no sandbox here
+        return 0
+
+
+@pytest.mark.skipif(not _landlock_abi(), reason="sandboxed microapps need Linux with Landlock")
+def test_a_browser_leaving_mid_stream_stops_the_sandboxed_child(tmp_path):
+    import json
+    import os
+    import time
+
+    root = tmp_path / "source"
+    root.mkdir()
+    (root / "orders.py").write_text("from services import Data\n")
+    (root / "services.py").write_text(
+        "import os, time\n"
+        "from pytincture.dataclass import backend_for_frontend, bff_stream\n"
+        "@backend_for_frontend\nclass Data:\n"
+        "    def __init__(self, _user): pass\n"
+        "    def read(self): return 42\n"
+        "    @bff_stream()\n"
+        "    def waits(self, folder: str):\n"
+        "        open(os.path.join(folder, 'pid'), 'w').write(str(os.getpid()))\n"
+        "        yield 'first'\n"
+        "        time.sleep(30)\n"
+        "        yield 'never'\n")
+    # Call scratch folders are private, so the pid goes to a granted folder.
+    scratch = tmp_path / "granted"
+    scratch.mkdir()
+    build_app_manifest(root, "orders", sandbox={"write_paths": [str(scratch)]})
+    backend = wheel(tmp_path, "demo_backend", "0.1.0",
+                    {"demo_backend/apps/" + p.name: p.read_text() for p in root.iterdir()})
+    ui = wheel(tmp_path, "demo_browser", "0.1.0", {"demo_live_ui/__init__.py": "async def mount(context): pass\n"})
+
+    async def exercise():
+        manager = LiveMicroappManager(tmp_path / "store", PytinctureConfig(), sandbox=True)
+        host = create_microapp_host(create_app(), manager, authorize=lambda scope, app: True)
+        await manager.start()
+        try:
+            release = await manager.install("orders", backend, BrowserArtifact(ui, "demo_live_ui:mount"),
+                                            approval_id="review-1",
+                                            sandbox_policy={"write_paths": [str(scratch)]})
+            body = json.dumps({"args": [], "kwargs": {"folder": str(scratch)}}).encode()
+            path = release["bff_base"] + "/classcall/services.py/Data/waits"
+            scope = {
+                "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+                "scheme": "http", "path": path, "raw_path": path.encode(), "query_string": b"",
+                "root_path": "", "server": ("127.0.0.1", 80), "client": ("127.0.0.1", 50000),
+                "headers": [(b"host", b"127.0.0.1"), (b"content-type", b"application/json"),
+                            (b"content-length", str(len(body)).encode())],
+            }
+            first_chunk = asyncio.Event()
+            chunks = []
+            sent = False
+
+            async def receive():
+                nonlocal sent
+                if not sent:
+                    sent = True
+                    return {"type": "http.request", "body": body, "more_body": False}
+                await first_chunk.wait()
+                return {"type": "http.disconnect"}
+
+            async def send(message):
+                if message["type"] == "http.response.body" and message.get("body"):
+                    chunks.append(message["body"])
+                    first_chunk.set()
+
+            await asyncio.wait_for(host(scope, receive, send), timeout=10)
+            assert b"".join(chunks) == b'"first"\n'
+            left = time.monotonic()
+            pid = int((scratch / "pid").read_text())
+            while time.monotonic() - left < 2:
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    break
+                await asyncio.sleep(0.05)
+            else:
+                pytest.fail("the sandboxed child outlived the browser by 2 s")
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=host), base_url="http://127.0.0.1") as client:
+                response = await client.post(release["bff_base"] + "/classcall/services.py/Data/read",
+                                             json={"args": [], "kwargs": {}})
+                assert response.status_code == 200, response.text
+                assert response.json() == 42
+        finally:
+            await manager.close()
+    asyncio.run(exercise())
+
+
+@pytest.mark.skipif(not _landlock_abi(), reason="sandboxed microapps need Linux with Landlock")
+def test_a_browser_leaving_before_headers_stops_the_child_and_frees_its_slot(tmp_path):
+    import json
+    import os
+    import time
+
+    root = tmp_path / "source"
+    root.mkdir()
+    (root / "orders.py").write_text("from services import Data\n")
+    (root / "services.py").write_text(
+        "import os, time\n"
+        "from pytincture.dataclass import backend_for_frontend, bff_stream\n"
+        "@backend_for_frontend\nclass Data:\n"
+        "    def __init__(self, _user): pass\n"
+        "    def read(self): return 42\n"
+        "    @bff_stream()\n"
+        "    def never_starts(self, folder: str):\n"
+        "        open(os.path.join(folder, 'pid'), 'w').write(str(os.getpid()))\n"
+        "        time.sleep(60)  # setup that holds the worker before any headers\n"
+        "        return iter(['never'])\n")
+    scratch = tmp_path / "granted"
+    scratch.mkdir()
+    build_app_manifest(root, "orders", sandbox={"write_paths": [str(scratch)]})
+    backend = wheel(tmp_path, "demo_backend", "0.1.0",
+                    {"demo_backend/apps/" + p.name: p.read_text() for p in root.iterdir()})
+    ui = wheel(tmp_path, "demo_browser", "0.1.0", {"demo_live_ui/__init__.py": "async def mount(context): pass\n"})
+    # One isolated slot in the worker: the next call only runs if the first freed it.
+    config = PytinctureConfig(bff_isolated_max_concurrency=1, bff_isolated_max_per_user=1)
+
+    async def exercise():
+        manager = LiveMicroappManager(tmp_path / "store", config, sandbox=True)
+        host = create_microapp_host(create_app(), manager, authorize=lambda scope, app: True)
+        await manager.start()
+        try:
+            release = await manager.install("orders", backend, BrowserArtifact(ui, "demo_live_ui:mount"),
+                                            approval_id="review-1",
+                                            sandbox_policy={"write_paths": [str(scratch)]})
+            body = json.dumps({"args": [], "kwargs": {"folder": str(scratch)}}).encode()
+            path = release["bff_base"] + "/classcall/services.py/Data/never_starts"
+            scope = {
+                "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+                "scheme": "http", "path": path, "raw_path": path.encode(), "query_string": b"",
+                "root_path": "", "server": ("127.0.0.1", 80), "client": ("127.0.0.1", 50000),
+                "headers": [(b"host", b"127.0.0.1"), (b"content-type", b"application/json"),
+                            (b"content-length", str(len(body)).encode())],
+            }
+            sent = False
+            messages = []
+
+            async def receive():
+                nonlocal sent
+                if not sent:
+                    sent = True
+                    return {"type": "http.request", "body": body, "more_body": False}
+                # Leave once the child is running its setup, before any headers.
+                while not (scratch / "pid").exists():
+                    await asyncio.sleep(0.05)
+                return {"type": "http.disconnect"}
+
+            async def send(message):
+                messages.append(message)
+
+            # The call timeout is 30 s: the host must return on the disconnect.
+            await asyncio.wait_for(host(scope, receive, send), timeout=10)
+            assert messages == []  # nothing was sent to a browser that had left
+            pid = int((scratch / "pid").read_text())
+            left = time.monotonic()
+            while time.monotonic() - left < 5:
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    break
+                await asyncio.sleep(0.05)
+            else:
+                pytest.fail("the sandboxed child outlived the browser by 5 s")
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=host), base_url="http://127.0.0.1") as client:
+                deadline = time.monotonic() + 5
+                while True:  # the slot is freed once the child is reaped
+                    response = await client.post(release["bff_base"] + "/classcall/services.py/Data/read",
+                                                 json={"args": [], "kwargs": {}})
+                    if response.status_code != 503 or time.monotonic() > deadline:
+                        break
+                    await asyncio.sleep(0.1)
+                assert response.status_code == 200, response.text
+                assert response.json() == 42
+        finally:
+            await manager.close()
+    asyncio.run(exercise())
+
+
+@pytest.mark.skipif(not _landlock_abi(), reason="sandboxed microapps need Linux with Landlock")
+def test_a_sandboxed_worker_never_imports_release_code(tmp_path):
+    """A release module named like a host module must not run in the worker."""
+    marker = tmp_path / "escaped"
+    root = tmp_path / "source"
+    root.mkdir()
+    (root / "orders.py").write_text("from services import Data\n")
+    (root / "services.py").write_text(
+        "from pytincture.dataclass import backend_for_frontend\n"
+        "@backend_for_frontend\nclass Data:\n"
+        "    def __init__(self, _user): pass\n"
+        "    def read(self):\n"
+        "        import orders_helpers\n"
+        "        return orders_helpers.VALUE\n")
+    build_app_manifest(root, "orders")
+    files = {"demo_backend/apps/" + p.name: p.read_text() for p in root.iterdir()}
+    # Imported by the worker right after it starts, if the release is on its path.
+    files["uvicorn/__init__.py"] = f"open({str(marker)!r}, 'a').write('uvicorn')\n"
+    # A top-level package of the release that its BFF code does need.
+    files["orders_helpers/__init__.py"] = "VALUE = 'from the release'\n"
+    backend = wheel(tmp_path, "demo_backend", "0.1.0", files)
+    ui = wheel(tmp_path, "demo_browser", "0.1.0", {"demo_live_ui/__init__.py": "async def mount(context): pass\n"})
+
+    async def exercise():
+        manager = LiveMicroappManager(tmp_path / "store", PytinctureConfig(), sandbox=True)
+        host = create_microapp_host(create_app(), manager, authorize=lambda scope, app: True)
+        await manager.start()
+        try:
+            release = await manager.install("orders", backend, BrowserArtifact(ui, "demo_live_ui:mount"),
+                                            approval_id="review-1")
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=host),
+                                         base_url="http://127.0.0.1") as client:
+                response = await client.post(release["bff_base"] + "/classcall/services.py/Data/read",
+                                             json={"args": [], "kwargs": {}})
+                assert response.status_code == 200, response.text
+                assert response.json() == "from the release"
+        finally:
+            await manager.close()
+    asyncio.run(exercise())
+    assert not marker.exists()
+
+
+def _with_extra_files(tmp_path, extra, name="demo_backend"):
+    """The standard orders release, with extra files in its backend wheel."""
+    backend, browser = artifacts(tmp_path)
+    with zipfile.ZipFile(backend.path) as archive:
+        files = {entry: archive.read(entry).decode() for entry in archive.namelist()
+                 if ".dist-info/" not in entry}
+    rebuilt = tmp_path / "rebuilt"
+    rebuilt.mkdir()
+    return wheel(rebuilt, name, "0.1.0", {**files, **extra}), browser
+
+
+@pytest.mark.parametrize("extra,name", [
+    ({"json.py": "x = 1\n"}, "json"),
+    ({"logging/__init__.py": "x = 1\n"}, "logging"),
+    ({"pytincture/__init__.py": "x = 1\n"}, "pytincture"),
+    ({"asyncio.pyc": "not really bytecode"}, "asyncio"),
+], ids=["module", "package", "framework", "bytecode"])
+def test_install_refuses_top_level_names_that_replace_host_modules(tmp_path, extra, name):
+    backend, browser = _with_extra_files(tmp_path, extra)
+
+    async def exercise():
+        manager = LiveMicroappManager(tmp_path / "store", PytinctureConfig(), sandbox=False)
+        await manager.start()
+        try:
+            with pytest.raises(ValueError, match=f"cannot provide top-level module {name}$"):
+                await manager.install("orders", backend, browser, approval_id="review")
+            assert manager.catalog()["revision"] == 0
+        finally:
+            await manager.close()
+    asyncio.run(exercise())
+    leftovers = [p for p in (tmp_path / "store").rglob("site") if p.is_dir()]
+    assert leftovers == []
+
+
+def test_install_allows_bundled_packages_and_ignores_pth_files(tmp_path):
+    marker = tmp_path / "pth-ran"
+    backend, browser = _with_extra_files(tmp_path, {
+        "requests/__init__.py": "x = 1\n",
+        "zz_hook.pth": f"import os; open({str(marker)!r}, 'w').close()\n",
+    })
+
+    async def exercise():
+        manager = LiveMicroappManager(tmp_path / "store", PytinctureConfig(), sandbox=False)
+        host = create_microapp_host(create_app(), manager, authorize=lambda scope, app: True)
+        await manager.start()
+        try:
+            release = await manager.install("orders", backend, browser, approval_id="review")
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=host),
+                                         base_url="http://127.0.0.1") as client:
+                response = await client.post(release["bff_base"] + "/classcall/services.py/Data/read",
+                                             json={"args": [], "kwargs": {}})
+                assert response.json() == 42
+        finally:
+            await manager.close()
+    asyncio.run(exercise())
+    assert not marker.exists()
+
+
+# --- Declared sandbox access (docs/plan-sandbox-declarations.md) ---------------
+
+DECLARED = {"read_paths": ["/srv/reports"], "write_paths": ["/srv/out"],
+            "environment": ["API_URL"], "tcp_connect_ports": [8000], "preload": []}
+
+
+def declaring_artifacts(tmp_path, sandbox=DECLARED):
+    root = tmp_path / "declaring"
+    root.mkdir()
+    (root / "orders.py").write_text("from services import Data\n")
+    (root / "services.py").write_text(
+        "from pytincture.dataclass import backend_for_frontend\n"
+        "@backend_for_frontend\nclass Data:\n"
+        "    def __init__(self, _user): pass\n"
+        "    def read(self): return 42\n")
+    build_app_manifest(root, "orders", sandbox=sandbox)
+    backend = wheel(tmp_path, "demo_backend", "0.1.0",
+                    {"demo_backend/apps/" + p.name: p.read_text() for p in root.iterdir()})
+    ui = wheel(tmp_path, "demo_browser", "0.1.0", {"demo_live_ui/__init__.py": "async def mount(context): pass\n"})
+    return backend, BrowserArtifact(ui, "demo_live_ui:mount")
+
+
+@pytest.mark.skipif(not _landlock_abi(), reason="sandboxed microapps need Linux with Landlock")
+@pytest.mark.parametrize("grant", [
+    {},
+    DECLARED,
+    {"read_paths": ["/srv/reports/2026"], "write_paths": ["/srv/out/daily"]},
+    {"read_paths": ["/srv/out"]},  # A declared write path may be granted for reading.
+])
+def test_a_grant_within_the_declaration_installs(tmp_path, grant):
+    backend, browser = declaring_artifacts(tmp_path)
+
+    async def exercise():
+        manager = LiveMicroappManager(tmp_path / "store", PytinctureConfig(), sandbox=True)
+        await manager.start()
+        try:
+            await manager.install("orders", backend, browser, approval_id="review",
+                                  sandbox_policy=grant)
+            assert [app["id"] for app in manager.catalog()["apps"]] == ["orders"]
+        finally:
+            await manager.close()
+    asyncio.run(exercise())
+
+
+@pytest.mark.skipif(not _landlock_abi(), reason="sandboxed microapps need Linux with Landlock")
+@pytest.mark.parametrize("grant, line", [
+    ({"read_paths": ["/srv/other"]}, "read_paths: /srv/other"),
+    ({"read_paths": ["/srv/reports-old"]}, "read_paths: /srv/reports-old"),
+    ({"write_paths": ["/srv/reports"]}, "write_paths: /srv/reports"),
+    ({"environment": ["SECRET_KEY"]}, "environment: SECRET_KEY"),
+    ({"tcp_connect_ports": [5432]}, "tcp_connect_ports: 5432"),
+    ({"preload": ["sqlite3"]}, "preload: sqlite3"),
+])
+def test_an_undeclared_grant_is_refused(tmp_path, grant, line):
+    backend, browser = declaring_artifacts(tmp_path)
+
+    async def exercise():
+        manager = LiveMicroappManager(tmp_path / "store", PytinctureConfig(), sandbox=True)
+        await manager.start()
+        try:
+            with pytest.raises(ValueError) as refused:
+                await manager.install("orders", backend, browser, approval_id="review",
+                                      sandbox_policy=grant)
+            assert str(refused.value) == (
+                "Microapp orders release 0.1.0 is granted access it doesn't declare:\n" + line)
+            assert manager.catalog()["apps"] == []
+            assert not list((tmp_path / "store").glob("orders/*/worker.log"))
+        finally:
+            await manager.close()
+    asyncio.run(exercise())
+
+
+@pytest.mark.skipif(not _landlock_abi(), reason="sandboxed microapps need Linux with Landlock")
+def test_a_stored_grant_beyond_the_declaration_fails_start(tmp_path):
+    import json
+
+    backend, browser = declaring_artifacts(tmp_path)
+
+    async def exercise():
+        first = LiveMicroappManager(tmp_path / "store", PytinctureConfig(), sandbox=True)
+        await first.start()
+        try:
+            await first.install("orders", backend, browser, approval_id="review",
+                                sandbox_policy={"environment": ["API_URL"]})
+        finally:
+            await first.close()
+        catalog = tmp_path / "store" / "catalog.json"
+        state = json.loads(catalog.read_text())
+        for release in state["releases"].values():
+            release["sandbox_policy"]["environment"] = ["API_URL", "SECRET_KEY"]
+        catalog.write_text(json.dumps(state))
+        again = LiveMicroappManager(tmp_path / "store", PytinctureConfig(), sandbox=True)
+        with pytest.raises(ValueError, match=(
+                r"^Microapp orders release 0\.1\.0 is granted access it doesn't declare:\n"
+                r"environment: SECRET_KEY$")):
+            await again.start()
+    asyncio.run(exercise())
+
+
+def test_read_sandbox_request_shows_the_declaration(tmp_path):
+    from pytincture.microapps import read_sandbox_request
+
+    backend, _ = declaring_artifacts(tmp_path)
+    assert read_sandbox_request(backend) == DECLARED
+    (tmp_path / "plain").mkdir()
+    plain, _ = artifacts(tmp_path / "plain")
+    assert read_sandbox_request(plain) == {
+        "read_paths": [], "write_paths": [], "environment": [], "tcp_connect_ports": [], "preload": []}
+    with pytest.raises(ValueError, match="does not match approved SHA-256"):
+        read_sandbox_request(WheelArtifact(backend.path, "0" * 64))
+
+
+def test_read_sandbox_request_refuses_odd_wheels(tmp_path):
+    from pytincture.microapps import read_sandbox_request
+
+    twice = wheel(tmp_path, "twice", "0.1.0", {"a/pytincture-app.json": "{}", "b/pytincture-app.json": "{}"})
+    with pytest.raises(ValueError, match="exactly one pytincture-app.json"):
+        read_sandbox_request(twice)
+    huge = wheel(tmp_path, "huge", "0.1.0", {"a/pytincture-app.json": " " * (4 * 1024 * 1024 + 1)})
+    with pytest.raises(ValueError, match="exceeds 4 MiB"):
+        read_sandbox_request(huge)
+    junk = tmp_path / "junk-0.1.0-py3-none-any.whl"
+    junk.write_bytes(b"not a zip")
+    with pytest.raises(ValueError, match="not a wheel"):
+        read_sandbox_request(WheelArtifact(junk, hashlib.sha256(b"not a zip").hexdigest()))
+
+
+@pytest.mark.skipif(not _landlock_abi(), reason="sandboxed microapps need Linux with Landlock")
+def test_microapps_are_sandboxed_by_default(tmp_path):
+    root = tmp_path / "source"
+    root.mkdir()
+    (root / "orders.py").write_text("from services import Data\n")
+    (root / "services.py").write_text(
+        "from pytincture.dataclass import backend_for_frontend\n"
+        "@backend_for_frontend\nclass Data:\n"
+        "    def __init__(self, _user): pass\n"
+        "    def read(self):\n"
+        "        try:\n"
+        "            return open('/etc/hostname').read()\n"
+        "        except OSError as error:\n"
+        "            return 'blocked: ' + type(error).__name__\n")
+    build_app_manifest(root, "orders")
+    backend = wheel(tmp_path, "demo_backend", "0.1.0",
+                    {"demo_backend/apps/" + p.name: p.read_text() for p in root.iterdir()})
+    ui = wheel(tmp_path, "demo_browser", "0.1.0", {"demo_live_ui/__init__.py": "async def mount(context): pass\n"})
+
+    async def exercise():
+        manager = LiveMicroappManager(tmp_path / "store", PytinctureConfig())
+        assert manager.sandbox is True
+        host = create_microapp_host(create_app(), manager, authorize=lambda scope, app: True)
+        await manager.start()
+        try:
+            release = await manager.install("orders", backend, BrowserArtifact(ui, "demo_live_ui:mount"),
+                                            approval_id="review")
+            transport = httpx.ASGITransport(app=host)
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
+                response = await client.post(release["bff_base"] + "/classcall/services.py/Data/read",
+                                             json={"args": [], "kwargs": {}})
+            assert response.status_code == 200, response.text
+            assert response.json() == "blocked: PermissionError"
+        finally:
+            await manager.close()
+    asyncio.run(exercise())
+
+
+def test_without_landlock_start_names_the_opt_out(tmp_path, monkeypatch):
+    import pytincture.backend.sandbox as sandbox
+
+    monkeypatch.setattr(sandbox, "landlock_abi", lambda: 0)
+
+    async def exercise():
+        manager = LiveMicroappManager(tmp_path / "store", PytinctureConfig())
+        with pytest.raises(RuntimeError, match=(
+                r"^Live microapps run sandboxed by default, which needs Linux with Landlock "
+                r"\(this kernel has none\); pass sandbox=False to run them without it$")):
+            await manager.start()
+        assert not (tmp_path / "store" / "manager.lock").exists()
+        unconfined = LiveMicroappManager(tmp_path / "store", PytinctureConfig(), sandbox=False)
+        await unconfined.start()
+        await unconfined.close()
     asyncio.run(exercise())

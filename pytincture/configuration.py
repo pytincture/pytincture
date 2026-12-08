@@ -708,7 +708,37 @@ class PytinctureConfig:
     bff_execution_mode: str = _setting(
         "trusted-thread",
         "BFF_EXECUTION_MODE",
-        "BFF execution mode: trusted-thread or isolated-process.",
+        "BFF execution mode: trusted-thread, isolated-process, or the experimental Linux sandboxed-process.",
+    )
+    bff_sandbox_scratch_path: Optional[str] = _setting(
+        None,
+        "BFF_SANDBOX_SCRATCH_PATH",
+        "Experimental: where sandboxed-process BFF children get their scratch folders. Each call writes only to its own folder, `calls/<server>/<n>/`, which is deleted when the call ends.",
+        kw_only=True,
+    )
+    bff_sandbox_scratch_max_bytes: int = _setting(
+        128 * 1024 * 1024,
+        "BFF_SANDBOX_SCRATCH_MAX_BYTES",
+        "Experimental: disk space one sandboxed-process call may use in its own scratch folder (default 128 MiB). A single larger file fails to write; a call over the total is stopped and logged as `sandbox.scratch.limit_exceeded`.",
+        kw_only=True,
+    )
+    bff_sandbox_scratch_max_files: int = _setting(
+        10_000,
+        "BFF_SANDBOX_SCRATCH_MAX_FILES",
+        "Experimental: files, folders and links one sandboxed-process call may create in its scratch folder (default 10000).",
+        kw_only=True,
+    )
+    bff_sandbox_import_paths: Optional[str] = _setting(
+        None,
+        "BFF_SANDBOX_IMPORT_PATHS",
+        "Experimental: JSON list of absolute folders holding release code for sandboxed-process children. They are importable only after the fork server is confined, never in the worker. Set by the live microapp manager.",
+        kw_only=True,
+    )
+    bff_sandbox_policy: Optional[str] = _setting(
+        None,
+        "BFF_SANDBOX_POLICY",
+        "Experimental: JSON access granted to sandboxed-process BFF children (read_paths, write_paths, environment, tcp_connect_ports). Set by the deployment, never by an app.",
+        kw_only=True,
     )
     bff_cache_revalidation: bool = _setting(
         True,
@@ -1452,10 +1482,24 @@ class PytinctureConfig:
             self, "diagnostic_details_mode", diagnostic_details_mode
         )
         execution_mode = self.bff_execution_mode.strip().lower()
-        if execution_mode not in {"trusted-thread", "isolated-process"}:
+        if execution_mode not in {"trusted-thread", "isolated-process", "sandboxed-process"}:
             raise ValueError(
-                "bff_execution_mode must be trusted-thread or isolated-process"
+                "bff_execution_mode must be trusted-thread, isolated-process or sandboxed-process"
             )
+        if execution_mode == "sandboxed-process" and not self.bff_sandbox_scratch_path:
+            raise ValueError("sandboxed-process requires bff_sandbox_scratch_path")
+        if self.bff_sandbox_import_paths is not None:
+            try:
+                import_paths = json.loads(self.bff_sandbox_import_paths)
+            except ValueError:
+                import_paths = None
+            if not isinstance(import_paths, list) or not all(
+                    isinstance(path, str) and os.path.isabs(path) for path in import_paths):
+                raise ValueError("bff_sandbox_import_paths must be a JSON list of absolute paths")
+        for name in ("bff_sandbox_scratch_max_bytes", "bff_sandbox_scratch_max_files"):
+            value = getattr(self, name)
+            if type(value) is not int or value <= 0:
+                raise ValueError(f"{name} must be a positive integer")
         object.__setattr__(self, "bff_execution_mode", execution_mode)
         async_execution_mode = self.bff_async_execution_mode.strip().lower()
         if async_execution_mode not in {"event-loop", "worker-thread"}:
@@ -1785,6 +1829,7 @@ class PytinctureConfig:
             "bff_result_max_bytes", "bff_result_max_depth", "bff_result_max_items",
             "bff_isolated_max_concurrency", "bff_isolated_max_per_user",
             "bff_isolated_memory_bytes",
+            "bff_sandbox_scratch_max_bytes", "bff_sandbox_scratch_max_files",
             "bff_stream_max_items", "appcode_max_files", "appcode_max_file_bytes",
             "appcode_max_total_bytes", "appcode_cache_entries",
             "appcode_cache_max_bytes",
