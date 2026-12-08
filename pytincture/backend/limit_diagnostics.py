@@ -21,6 +21,7 @@ _LIMITS = {
     "BFF_REQUEST_INGRESS_QUEUE_TIMEOUT_SECONDS": ("BFF upload admission timed out", "seconds"),
     "BFF_ISOLATED_MAX_CONCURRENCY": ("Isolated BFF capacity is exhausted", "child processes"),
     "BFF_ISOLATED_MAX_PER_USER": ("Isolated BFF per-user capacity is exhausted", "child processes"),
+    "BFF_ISOLATED_CPU_SECONDS": ("Isolated BFF call exceeded its CPU-time limit", "CPU seconds"),
     "BFF_STREAM_MAX_BYTES": ("BFF stream byte limit exceeded", "bytes"),
     "BFF_STREAM_MAX_ITEMS": ("BFF stream item limit exceeded", "items"),
     "BFF_STREAM_MAX_SECONDS": ("BFF stream duration exceeded", "seconds"),

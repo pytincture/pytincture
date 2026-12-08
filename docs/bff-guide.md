@@ -35,6 +35,11 @@ class Reports:
 Import `Reports` normally from browser application code. During packaging,
 Pytincture removes the implementation and emits a proxy with matching public
 methods. Private names and undecorated classes are never registered.
+A declared `call_timeout_seconds` is built into the method's generated client,
+so the browser waits long enough. Rebuild prebuilt compiled and MicroPython
+bundles after changing a declaration, and once after upgrading from 1.0.4 or
+earlier; until then the browser stops waiting at the deployment timeout (see
+[Browser waits](configuration.md#browser-waits)).
 
 Methods default to POST. Declaring GET is an explicit contract that the method
 is parameterless, read-only, safe to repeat, and bodyless.
@@ -59,6 +64,14 @@ timed-out synchronous work retains its slot until its worker thread actually
 finishes. Streaming responses—including a `StreamingResponse` returned by app
 code—are wrapped with item, byte, idle, and wall-time limits. Tune the
 `BFF_*` settings for the worker count and expected page-sized payloads.
+A method that takes large uploads can declare
+`@bff_limits(request_max_bytes="12MiB")`, with a matching
+`BFF_LIMIT_CEILINGS` entry. Its callers are then checked before the body is
+read; see [uploads](configuration.md#uploads).
+In `isolated-process` mode each call's child also has a CPU-time limit. A
+CPU-bound method with a long timeout declares a matching
+`@bff_limits(isolated_cpu_seconds=...)`; see
+[per-method BFF limits](configuration.md#per-method-bff-limits).
 
 Discovery records the canonical regular source file and its SHA-256 digest.
 Execution reopens that file without following symlinks and requires the digest
@@ -140,6 +153,29 @@ also bounded by the ordinary result item/depth/byte limits. Return an async
 iterable only from a method declared with `@bff_stream()`.
 The default stream framing is newline-delimited JSON. Use `@bff_stream(raw=True,
 media_type=...)` only when the method yields correctly encoded bytes/text.
+
+### Streams in isolated and sandboxed modes
+
+With `BFF_EXECUTION_MODE=isolated-process` or `sandboxed-process`, a
+`@bff_stream` method runs in its own child process for the whole stream and
+holds that child's admission slot until the stream ends. The child serializes
+each item exactly as trusted mode would, so response bodies and headers are the
+same in every mode. The worker forwards the bytes and applies the usual stream
+limits and timeouts; the child also stops at the item and byte limits.
+
+- **Limits** end the stream normally, as in trusted mode: the client gets every
+  item sent so far and `bff.stream.finish` logs the reason.
+- **A crash** (an exception in the generator, or the child dying) cuts the
+  response off, like a trusted generator that raises. Nothing about the error
+  leaves the child; the finish log says `reason=failed`.
+- **Ending early** (a disconnect, a timeout or a limit) stops the child: SIGTERM,
+  then SIGKILL after 0.5 s.
+- **CPU time:** `BFF_ISOLATED_CPU_SECONDS` covers the whole stream, not each
+  item. Raise it for methods that compute for a long time while streaming. A
+  sandboxed child also has a hard deadline of the call timeout plus
+  `BFF_STREAM_MAX_SECONDS` plus 5 s, in case its worker dies.
+- A method that returns a `StreamingResponse` object fails in these modes. Yield
+  the items instead.
 
 The normative transport, error, authentication, and compatibility rules are
 in the [BFF v1 contract](contracts/bff-v1.md).

@@ -165,7 +165,7 @@ but cannot kill a stuck Python thread. The default `event-loop` mode and all
 explicit async streaming remain unchanged. Keep the default for application
 objects deliberately bound to the ASGI loop, or construct those objects inside
 the worker-thread call. For a harder
-boundary around non-streaming BFFs, select `BFF_EXECUTION_MODE=isolated-process`
+boundary around BFF code, select `BFF_EXECUTION_MODE=isolated-process`
 and size its process/per-identity, CPU, memory, wall-time, and result limits.
 The defaults permit eight child processes per worker and four per stable
 identity. Deployments sized around the earlier `4`/`2` defaults should set
@@ -176,8 +176,10 @@ Excess isolated-process calls fail fast with `Retry-After` rather than holding a
 worker thread; the ordinary bounded BFF admission queue still applies.
 Child processes are terminated at wall time. CPU enforcement requires POSIX
 and the address-space limit is enforced on Linux; use container/cgroup limits
-as the fleet boundary on other platforms. Isolated mode does not support
-streaming BFF methods. Admission is released after every setup failure,
+as the fleet boundary on other platforms. Streaming BFF methods run in a child
+too and hold its slot for the whole stream; see
+[Streams in isolated and sandboxed modes](bff-guide.md#streams-in-isolated-and-sandboxed-modes).
+Admission is released after every setup failure,
 including pipe creation, process construction, and partial child start.
 
 Keep `MODULES_PATH` writable only by the deployment principal. Pytincture

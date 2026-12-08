@@ -13,78 +13,6 @@ var __export = (target, all) => {
     __defProp(target, name, { get: all[name], enumerable: true });
 };
 
-// widget-assets.js
-var widget_assets_exports = {};
-__export(widget_assets_exports, {
-  createWidgetAssetBridge: () => createWidgetAssetBridge
-});
-function createWidgetAssetBridge(root, assets) {
-  const scripts = new Set(assets.filter((item) => item.type === "script").map((item) => item.text.trim()));
-  const styles = new Set(assets.filter((item) => item.type === "style").map((item) => item.text.trim()));
-  const scriptUrls = new Set(assets.filter((item) => item.type === "script").map((item) => item.url));
-  const styleUrls = new Set(assets.filter((item) => item.type === "style").map((item) => item.url));
-  const proxies = /* @__PURE__ */ new WeakMap();
-  const unwrap = /* @__PURE__ */ new WeakMap();
-  const duplicate = (node) => {
-    var _a;
-    const tag = (_a = node == null ? void 0 : node.tagName) == null ? void 0 : _a.toLowerCase();
-    if (tag === "script") return node.src ? scriptUrls.has(node.src) : scripts.has((node.textContent || "").trim());
-    if (tag === "style") return styles.has((node.textContent || "").trim());
-    return tag === "link" && node.rel === "stylesheet" && styleUrls.has(node.href);
-  };
-  const completed = (node) => {
-    root.queueMicrotask(() => node.dispatchEvent(new root.Event("load")));
-    return node;
-  };
-  const wrap = (target) => {
-    if (!target || !["object", "function"].includes(typeof target)) return target;
-    if (proxies.has(target)) return proxies.get(target);
-    const proxy = new Proxy(target, {
-      get(object, key) {
-        var _a, _b, _c;
-        if (object === root && key === "eval") return (code) => {
-          if (typeof code === "string" && scripts.has(code.trim())) return void 0;
-          return root.eval(code);
-        };
-        const value = Reflect.get(object, key, object);
-        if (value === root || value === root.document || value === ((_a = root.document) == null ? void 0 : _a.head) || value === ((_b = root.document) == null ? void 0 : _b.body) || value === ((_c = root.document) == null ? void 0 : _c.documentElement)) return wrap(value);
-        if (typeof value !== "function") return value;
-        return new Proxy(value, {
-          apply(fn, receiver, args) {
-            var _a2, _b2;
-            receiver = unwrap.get(receiver) || receiver;
-            if (["appendChild", "insertBefore", "replaceChild"].includes(key) && duplicate(args[0])) {
-              completed(args[0]);
-              return key === "replaceChild" ? receiver.removeChild(args[1]) : args[0];
-            }
-            if (["append", "prepend"].includes(key)) {
-              args = args.filter((node) => {
-                if (!duplicate(node)) return true;
-                completed(node);
-                return false;
-              });
-            }
-            const result = Reflect.apply(fn, receiver, args.map((arg) => unwrap.get(arg) || arg));
-            if (result === ((_a2 = root.document) == null ? void 0 : _a2.head) || result === ((_b2 = root.document) == null ? void 0 : _b2.body)) return wrap(result);
-            return result;
-          }
-        });
-      },
-      set(object, key, value) {
-        return Reflect.set(object, key, value, object);
-      }
-    });
-    proxies.set(target, proxy);
-    unwrap.set(proxy, target);
-    return proxy;
-  };
-  return wrap(root);
-}
-var init_widget_assets = __esm({
-  "widget-assets.js"() {
-  }
-});
-
 // microapps.js
 var microapps_exports = {};
 __export(microapps_exports, {
@@ -92,6 +20,7 @@ __export(microapps_exports, {
   PyodideMicroappAdapter: () => PyodideMicroappAdapter,
   bootstrapEnvironment: () => bootstrapEnvironment,
   observeBffResponses: () => observeBffResponses,
+  readBffStream: () => readBffStream,
   validateMicroappCatalog: () => validateMicroappCatalog
 });
 function sameOrigin(value, base) {
@@ -106,6 +35,57 @@ function assetUrl(value, base, origins = []) {
     throw new Error("Unapproved microapp asset origin");
   }
   return url.href;
+}
+function readBffStream(response, { raw = false } = {}, abort = () => {
+}) {
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "", done = false, closed = false;
+  const close = async () => {
+    if (closed) return;
+    closed = true;
+    try {
+      await reader.cancel();
+    } finally {
+      abort();
+      reader.releaseLock();
+    }
+  };
+  return {
+    close,
+    async next() {
+      try {
+        while (!closed) {
+          if (!raw) {
+            const newline = buffer.indexOf("\n");
+            if (newline >= 0 || done && buffer.trim()) {
+              const line = newline >= 0 ? buffer.slice(0, newline) : buffer;
+              buffer = newline >= 0 ? buffer.slice(newline + 1) : "";
+              if (line.trim()) return JSON.stringify({ done: false, value: JSON.parse(line) });
+              continue;
+            }
+          }
+          if (done) {
+            await close();
+            break;
+          }
+          const chunk = await reader.read();
+          done = chunk.done;
+          const text = decoder.decode(chunk.value, { stream: !done });
+          if (raw) {
+            if (text) return JSON.stringify({ done: false, value: text });
+          } else {
+            buffer += text;
+            if (buffer.length > 8 * 1024 * 1024) throw new Error("BFF stream record exceeds 8 MiB");
+          }
+        }
+        return JSON.stringify({ done: true });
+      } catch (error) {
+        await close();
+        throw error;
+      }
+    }
+  };
 }
 function observeBffResponses(listener) {
   var _a;
@@ -479,6 +459,24 @@ __import__('importlib').invalidate_caches()`);
           if (this.mounted.has(id)) throw new Error("Microapp is already mounted");
           const app = this.installed.get(id);
           const cleanups = [];
+          const plain = (value) => (value == null ? void 0 : value.toJs) ? value.toJs({ dict_converter: Object.fromEntries }) : value;
+          const bffPost = async (module, className, method, args, kwargs, signal = void 0) => {
+            if (!/^[A-Za-z0-9_./-]+\.py$/.test(module) || module.split("/").some((part) => part === "..") || !/^[A-Za-z_]\w*$/.test(className) || !/^[A-Za-z_]\w*$/.test(method)) throw new Error("Invalid BFF target");
+            const headers = { "Content-Type": "application/json" };
+            const csrf = this.csrfToken();
+            if (csrf) headers["X-CSRF-Token"] = csrf;
+            const url = `${app.bff_base}/classcall/${module.split("/").map(encodeURIComponent).join("/")}/${encodeURIComponent(className)}/${encodeURIComponent(method)}`;
+            const response = await this.fetch(url, {
+              method: "POST",
+              credentials: "same-origin",
+              redirect: "error",
+              headers,
+              body: JSON.stringify({ args: plain(args), kwargs: plain(kwargs) }),
+              ...signal ? { signal } : {}
+            });
+            this.noticeBffResponse(response);
+            return response;
+          };
           const context = {
             root,
             id,
@@ -489,22 +487,20 @@ __import__('importlib').invalidate_caches()`);
               cleanups.push(typeof fn.copy === "function" ? fn.copy() : fn);
             },
             callBff: async (module, className, method, args = [], kwargs = {}) => {
-              if (!/^[A-Za-z0-9_./-]+\.py$/.test(module) || module.split("/").some((part) => part === "..") || !/^[A-Za-z_]\w*$/.test(className) || !/^[A-Za-z_]\w*$/.test(method)) throw new Error("Invalid BFF target");
-              const plain = (value) => (value == null ? void 0 : value.toJs) ? value.toJs({ dict_converter: Object.fromEntries }) : value;
-              const headers = { "Content-Type": "application/json" };
-              const csrf = this.csrfToken();
-              if (csrf) headers["X-CSRF-Token"] = csrf;
-              const url = `${app.bff_base}/classcall/${module.split("/").map(encodeURIComponent).join("/")}/${encodeURIComponent(className)}/${encodeURIComponent(method)}`;
-              const response = await this.fetch(url, {
-                method: "POST",
-                credentials: "same-origin",
-                redirect: "error",
-                headers,
-                body: JSON.stringify({ args: plain(args), kwargs: plain(kwargs) })
-              });
-              this.noticeBffResponse(response);
+              const response = await bffPost(module, className, method, args, kwargs);
               if (!response.ok) throw new Error(`Microapp BFF call failed (${response.status})`);
               return response.json();
+            },
+            // Same request as callBff; resolves to the {next, close} reader.
+            streamBff: async (module, className, method, args = [], kwargs = {}, options = {}) => {
+              var _a2;
+              const controller = new AbortController();
+              const response = await bffPost(module, className, method, args, kwargs, controller.signal);
+              if (!response.ok) {
+                controller.abort();
+                throw new Error(`Microapp BFF call failed (${response.status})`);
+              }
+              return readBffStream(response, { raw: Boolean((_a2 = plain(options)) == null ? void 0 : _a2.raw) }, () => controller.abort());
             }
           };
           try {
@@ -539,6 +535,78 @@ __import__('importlib').invalidate_caches()`);
         });
       }
     };
+  }
+});
+
+// widget-assets.js
+var widget_assets_exports = {};
+__export(widget_assets_exports, {
+  createWidgetAssetBridge: () => createWidgetAssetBridge
+});
+function createWidgetAssetBridge(root, assets) {
+  const scripts = new Set(assets.filter((item) => item.type === "script").map((item) => item.text.trim()));
+  const styles = new Set(assets.filter((item) => item.type === "style").map((item) => item.text.trim()));
+  const scriptUrls = new Set(assets.filter((item) => item.type === "script").map((item) => item.url));
+  const styleUrls = new Set(assets.filter((item) => item.type === "style").map((item) => item.url));
+  const proxies = /* @__PURE__ */ new WeakMap();
+  const unwrap = /* @__PURE__ */ new WeakMap();
+  const duplicate = (node) => {
+    var _a;
+    const tag = (_a = node == null ? void 0 : node.tagName) == null ? void 0 : _a.toLowerCase();
+    if (tag === "script") return node.src ? scriptUrls.has(node.src) : scripts.has((node.textContent || "").trim());
+    if (tag === "style") return styles.has((node.textContent || "").trim());
+    return tag === "link" && node.rel === "stylesheet" && styleUrls.has(node.href);
+  };
+  const completed = (node) => {
+    root.queueMicrotask(() => node.dispatchEvent(new root.Event("load")));
+    return node;
+  };
+  const wrap = (target) => {
+    if (!target || !["object", "function"].includes(typeof target)) return target;
+    if (proxies.has(target)) return proxies.get(target);
+    const proxy = new Proxy(target, {
+      get(object, key) {
+        var _a, _b, _c;
+        if (object === root && key === "eval") return (code) => {
+          if (typeof code === "string" && scripts.has(code.trim())) return void 0;
+          return root.eval(code);
+        };
+        const value = Reflect.get(object, key, object);
+        if (value === root || value === root.document || value === ((_a = root.document) == null ? void 0 : _a.head) || value === ((_b = root.document) == null ? void 0 : _b.body) || value === ((_c = root.document) == null ? void 0 : _c.documentElement)) return wrap(value);
+        if (typeof value !== "function") return value;
+        return new Proxy(value, {
+          apply(fn, receiver, args) {
+            var _a2, _b2;
+            receiver = unwrap.get(receiver) || receiver;
+            if (["appendChild", "insertBefore", "replaceChild"].includes(key) && duplicate(args[0])) {
+              completed(args[0]);
+              return key === "replaceChild" ? receiver.removeChild(args[1]) : args[0];
+            }
+            if (["append", "prepend"].includes(key)) {
+              args = args.filter((node) => {
+                if (!duplicate(node)) return true;
+                completed(node);
+                return false;
+              });
+            }
+            const result = Reflect.apply(fn, receiver, args.map((arg) => unwrap.get(arg) || arg));
+            if (result === ((_a2 = root.document) == null ? void 0 : _a2.head) || result === ((_b2 = root.document) == null ? void 0 : _b2.body)) return wrap(result);
+            return result;
+          }
+        });
+      },
+      set(object, key, value) {
+        return Reflect.set(object, key, value, object);
+      }
+    });
+    proxies.set(target, proxy);
+    unwrap.set(proxy, target);
+    return proxy;
+  };
+  return wrap(root);
+}
+var init_widget_assets = __esm({
+  "widget-assets.js"() {
   }
 });
 
@@ -845,54 +913,7 @@ function createBffStreamCaller(config) {
         return (_a = response.headers) == null ? void 0 : _a.get(name);
       });
     }
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "", done = false, closed = false;
-    const close = async () => {
-      if (closed) return;
-      closed = true;
-      try {
-        await reader.cancel();
-      } finally {
-        controller.abort();
-        reader.releaseLock();
-      }
-    };
-    return {
-      close,
-      async next() {
-        try {
-          while (!closed) {
-            if (!options.raw) {
-              const newline = buffer.indexOf("\n");
-              if (newline >= 0 || done && buffer.trim()) {
-                const line = newline >= 0 ? buffer.slice(0, newline) : buffer;
-                buffer = newline >= 0 ? buffer.slice(newline + 1) : "";
-                if (line.trim()) return JSON.stringify({ done: false, value: JSON.parse(line) });
-                continue;
-              }
-            }
-            if (done) {
-              await close();
-              break;
-            }
-            const chunk = await reader.read();
-            done = chunk.done;
-            const text = decoder.decode(chunk.value, { stream: !done });
-            if (options.raw) {
-              if (text) return JSON.stringify({ done: false, value: text });
-            } else {
-              buffer += text;
-              if (buffer.length > 8 * 1024 * 1024) throw new Error("BFF stream record exceeds 8 MiB");
-            }
-          }
-          return JSON.stringify({ done: true });
-        } catch (error) {
-          await close();
-          throw error;
-        }
-      }
-    };
+    return readBffStream(response, { raw: options.raw }, () => controller.abort());
   };
 }
 function installSources(runtime, bundle) {
@@ -1094,6 +1115,7 @@ import ${manifest.entrypoint} as _pytincture_client`));
 var BROWSER_RUNTIMES, decodeJson, digest;
 var init_browser_runtimes = __esm({
   "browser-runtimes.js"() {
+    init_microapps();
     BROWSER_RUNTIMES = Object.freeze(["pyodide", "micropython"]);
     decodeJson = (bytes2) => JSON.parse(new TextDecoder().decode(bytes2));
     digest = async (bytes2) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes2)), (b) => b.toString(16).padStart(2, "0")).join("");

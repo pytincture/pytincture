@@ -5,6 +5,27 @@ set when a release is published.
 
 ## Unreleased
 
+- Live microapps now run their BFF calls sandboxed by default.
+  `LiveMicroappManager(..., sandbox=False)` opts out, and `start()` names it on a
+  kernel without Landlock. A microapp declares the access it needs in its
+  manifest (`build_app_manifest(..., sandbox=...)`, `--sandbox FILE`). The
+  manager refuses a grant beyond that declaration at install and at start, and
+  `read_sandbox_request()` shows reviewers the request before approval (#430).
+- Run `@bff_stream` methods in `isolated-process` and `sandboxed-process`
+  modes instead of refusing them with 501. Each stream has its own child for
+  its whole length; bodies match trusted mode, and a disconnect, timeout or
+  limit stops the child. Generated microapp proxies and `context.streamBff`
+  can read streams, and the microapp host now notices a browser leaving while
+  a stream waits between items (#430).
+- Experimental sandboxed BFF children can no longer start processes, only
+  threads. Each call gets its own scratch folder, deleted afterwards, and
+  limited by `BFF_SANDBOX_SCRATCH_MAX_BYTES` and `BFF_SANDBOX_SCRATCH_MAX_FILES`
+  (#430).
+- Release code in a sandboxed live microapp is importable only inside the
+  confined fork server and its children (`BFF_SANDBOX_IMPORT_PATHS`), never in
+  the worker. Before, a release shipping a module named like a host module
+  could run it unconfined. Live microapp installs now refuse wheels whose
+  top-level modules are standard-library names or `pytincture` (#430).
 - Support Python 3.15 alongside 3.13 and 3.14, and run the unit tests on it
   in CI. The browser runtime stays on Pyodide's Python 3.13 (#431).
 - Add `PYTINCTURE_TLS_HYBRID=prefer|require` for hybrid post-quantum TLS
@@ -18,12 +39,31 @@ set when a release is published.
   browser capsule expired after the idle lifetime even while the session was
   still being extended by activity (#425).
 - Add `@bff_limits` to override BFF result, request-shape, call-timeout and
-  stream limits per class or method. Methods can lower limits; raising one
-  requires a `BFF_LIMIT_CEILINGS` entry. Live microapps can only lower limits
+  stream limits per class or method. Methods can lower or raise limits;
+  `BFF_LIMIT_CEILINGS` optionally caps how far a declaration may raise one.
+  Live microapps can only lower limits
   (#428).
+- `@bff_limits` can set a method's upload byte limit (`request_max_bytes`) and
+  upload timeout (`request_ingress_timeout_seconds`). A method that raises
+  either one has its callers signed in, authorized and checked by policy before
+  the body is read, so failed callers never send the larger body. Raising
+  either one needs an entry for it in `BFF_LIMIT_CEILINGS`, and
+  `MAX_REQUEST_BODY_BYTES` stays the hard cap: a declaration above it fails at
+  startup. A policy hook can't read such a method's body. The live microapp
+  manager now names each declared limit above the host's, instead of reporting
+  that the worker exited (#428).
+- `@bff_limits(isolated_cpu_seconds=...)` sets the CPU-time limit of a method's
+  `isolated-process` child, like the other limits. A call that runs out of
+  CPU now returns 504 naming `BFF_ISOLATED_CPU_SECONDS`, instead of a generic
+  500 (#436).
 - Let generated Pyodide, compiled and MicroPython clients wait longer than 35
   seconds when the server timeout is longer. Pages supply the deployment's
-  timeouts at load, so prebuilt clients follow changes without a rebuild.
+  timeouts at load, so prebuilt clients follow a change to them without a
+  rebuild. A method's declared `call_timeout_seconds` is built into its
+  client, so changing one needs a rebuild. **Upgrading:** if any method
+  declares a timeout, rebuild compiled and MicroPython bundles made by 1.0.4
+  or earlier once; until then the browser gives up at the deployment timeout
+  while the server keeps working (#437).
 
 ## 1.0.4 (unreleased)
 

@@ -66,7 +66,7 @@ def test_live_install_rejects_backend_source_before_workers_or_publication(tmp_p
         raise AssertionError('Unsafe browser code must be rejected before worker startup')
 
     async def exercise():
-        current = LiveMicroappManager(tmp_path / 'runtime', PytinctureConfig())
+        current = LiveMicroappManager(tmp_path / 'runtime', PytinctureConfig(), sandbox=False)
         monkeypatch.setattr(current, '_start_worker', no_worker)
         await current.start()
         try:
@@ -87,7 +87,7 @@ def test_live_install_rejects_private_class_copied_without_its_decorator(tmp_pat
         'unsafe_ui/__init__.py': UI_SOURCE, 'unsafe_ui/copied.py': 'class Data:' + copied})
 
     async def exercise():
-        current = LiveMicroappManager(tmp_path / 'runtime', PytinctureConfig())
+        current = LiveMicroappManager(tmp_path / 'runtime', PytinctureConfig(), sandbox=False)
         await current.start()
         try:
             with pytest.raises(ValueError, match='copied private BFF implementation'):
@@ -104,7 +104,7 @@ def test_restart_rejects_unsafe_browser_wheel_from_an_older_controller(tmp_path,
         'unsafe_ui/__init__.py': UI_SOURCE, 'unsafe_ui/services.py': PRIVATE_SOURCE})
 
     async def exercise():
-        current = LiveMicroappManager(tmp_path / 'runtime', PytinctureConfig())
+        current = LiveMicroappManager(tmp_path / 'runtime', PytinctureConfig(), sandbox=False)
         # Simulate a pre-fix controller that accepted the approved but unsafe wheel.
         with monkeypatch.context() as legacy:
             legacy.setattr('pytincture.microapps.manager.validate_browser_archive', lambda *a, **kw: None)
@@ -113,7 +113,7 @@ def test_restart_rejects_unsafe_browser_wheel_from_an_older_controller(tmp_path,
                 await current.install('orders', backend, BrowserArtifact(unsafe, 'unsafe_ui:mount'), approval_id='review')
             finally:
                 await current.close()
-        restored = LiveMicroappManager(current.store, PytinctureConfig())
+        restored = LiveMicroappManager(current.store, PytinctureConfig(), sandbox=False)
         try:
             with pytest.raises(ValueError, match='backend BFF implementation'):
                 await restored.start()
