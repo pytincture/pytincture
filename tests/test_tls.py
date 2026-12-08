@@ -174,11 +174,13 @@ def factory(mode):
     return tls._context_factory(mode)
 
 
-def connect(port, groups=None, maximum=None):
+def connect(port, groups=None, maximum=None, client_certificate=None):
     """A TLS client against 127.0.0.1:port; the negotiated group and version."""
     client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     client.check_hostname = False
     client.verify_mode = ssl.CERT_NONE
+    if client_certificate:
+        client.load_cert_chain(*client_certificate)
     if groups:
         client.set_groups(groups)
     if maximum:
@@ -198,7 +200,7 @@ def serve(certificate, tmp_path, monkeypatch):
 
     servers = []
 
-    def start(mode):
+    def start(mode, **extra):
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
@@ -206,7 +208,7 @@ def serve(certificate, tmp_path, monkeypatch):
             PytinctureConfig(tls_hybrid=mode), certfile=certificate[0], keyfile=certificate[1])
         config = uvicorn.Config(
             create_app(PytinctureConfig(modules_path=str(tmp_path))),
-            host="127.0.0.1", port=port, log_level="warning", **options)
+            host="127.0.0.1", port=port, log_level="warning", **options, **extra)
         server = uvicorn.Server(config)
         thread = threading.Thread(target=server.run, daemon=True)
         thread.start()
@@ -287,3 +289,135 @@ def test_prefer_before_python_3_15_leaves_the_context_alone(certificate):
     assert (context.options, context.minimum_version, context.get_ciphers()) == before
     with pytest.raises(ValueError, match="require needs Python 3.15"):
         factory("require")(None, lambda: default_context(certificate))
+
+
+# --- Several workers, and mutual TLS (review on #446) --------------------------
+
+import pickle
+import signal
+import sys
+
+
+def openssl(*args):
+    subprocess.run(["openssl", *args], check=True, capture_output=True)
+
+
+@pytest.fixture(scope="module")
+def mutual(tmp_path_factory):
+    """A CA, a server certificate and a client certificate it signed."""
+    if shutil.which("openssl") is None:
+        pytest.skip("needs the openssl CLI")
+    folder = tmp_path_factory.mktemp("mtls")
+    ec = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes"]
+    openssl("req", "-x509", *ec, "-keyout", str(folder / "ca.key"), "-out", str(folder / "ca.pem"),
+            "-days", "2", "-subj", "/CN=test-ca")
+    for name in ("server", "client"):
+        openssl("req", *ec, "-keyout", str(folder / f"{name}.key"), "-out", str(folder / f"{name}.csr"),
+                "-subj", "/CN=localhost" if name == "server" else "/CN=client")
+        openssl("x509", "-req", "-in", str(folder / f"{name}.csr"), "-CA", str(folder / "ca.pem"),
+                "-CAkey", str(folder / "ca.key"), "-CAcreateserial", "-days", "2",
+                "-out", str(folder / f"{name}.pem"))
+    return {name: (str(folder / f"{name}.pem"), str(folder / f"{name}.key")) for name in ("server", "client")} | {
+        "ca": str(folder / "ca.pem")}
+
+
+@pytest.mark.parametrize("mode", ["prefer", "require"])
+def test_the_context_factory_pickles_for_worker_processes(mode):
+    factory = pickle.loads(pickle.dumps(tls._context_factory(mode)))
+    assert factory.mode == mode
+
+
+@needs_group_api
+@pytest.mark.parametrize("mode", ["prefer", "require"])
+def test_mutual_tls_starts_and_still_requires_client_certificates(mutual, serve, mode):
+    port = serve(mode, ssl_ca_certs=mutual["ca"], ssl_cert_reqs=ssl.CERT_REQUIRED)
+    assert connect(port, "x25519:X25519MLKEM768", client_certificate=mutual["client"]) == (
+        "X25519MLKEM768", "TLSv1.3")
+    assert not answered(port, "x25519:X25519MLKEM768")
+
+
+def answered(port, groups):
+    """Whether a client with no certificate gets an HTTP response.
+
+    In TLS 1.3 the server checks the client certificate after the client's
+    handshake ends, so a refusal shows up on the first read: as an alert, a
+    reset, or the connection simply closing.
+    """
+    client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    client.check_hostname = False
+    client.verify_mode = ssl.CERT_NONE
+    client.set_groups(groups)
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as raw:
+            with client.wrap_socket(raw) as sock:
+                sock.sendall(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                return sock.recv(12).startswith(b"HTTP/1.1")
+    except (ssl.SSLError, ConnectionError):
+        return False
+
+
+@needs_group_api
+def test_the_probe_restores_client_certificate_checks(mutual):
+    def required():
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(*mutual["server"])
+        context.load_verify_locations(mutual["ca"])
+        context.verify_mode = ssl.CERT_REQUIRED
+        return context
+    for mode in ("prefer", "require"):
+        assert tls._context_factory(mode)(None, required).verify_mode == ssl.CERT_REQUIRED
+
+
+APP_MODULE = """
+from pytincture import PytinctureConfig, create_app
+app = create_app(PytinctureConfig(modules_path={modules!r}))
+"""
+
+LAUNCH = """
+import sys, uvicorn
+from pytincture import PytinctureConfig
+from pytincture.tls import uvicorn_tls_options
+if __name__ == "__main__":
+    options = uvicorn_tls_options(PytinctureConfig(tls_hybrid=sys.argv[2]),
+                                  certfile=sys.argv[3], keyfile=sys.argv[4])
+    uvicorn.run("served:app", host="127.0.0.1", port=int(sys.argv[1]), workers=2,
+                log_level="warning", **options)
+"""
+
+
+@needs_group_api
+@pytest.mark.parametrize("mode", ["prefer", "require"])
+def test_two_workers_start_and_serve_the_hybrid_group(certificate, tmp_path, mode):
+    (tmp_path / "modules").mkdir()
+    (tmp_path / "served.py").write_text(APP_MODULE.format(modules=str(tmp_path / "modules")))
+    (tmp_path / "launch.py").write_text(LAUNCH)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    server = subprocess.Popen(
+        [sys.executable, "launch.py", str(port), mode, *certificate], cwd=tmp_path,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+    try:
+        deadline = time.monotonic() + 30
+        while True:
+            assert server.poll() is None, server.stdout.read().decode(errors="replace")
+            try:
+                result = connect(port, "x25519:X25519MLKEM768")
+                break
+            except (OSError, AssertionError):
+                assert time.monotonic() < deadline, "the two-worker server did not start"
+                time.sleep(0.2)
+        assert result == ("X25519MLKEM768", "TLSv1.3")
+        # Several connections, so both workers are likely to serve one.
+        for _ in range(6):
+            assert connect(port, "x25519:X25519MLKEM768")[0] == "X25519MLKEM768"
+        if mode == "require":
+            with pytest.raises(ssl.SSLError):
+                connect(port, "x25519")
+    finally:
+        os.killpg(server.pid, signal.SIGTERM)
+        try:
+            server.wait(15)
+        except subprocess.TimeoutExpired:
+            os.killpg(server.pid, signal.SIGKILL)
+            server.wait(5)

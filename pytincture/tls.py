@@ -11,9 +11,10 @@ from __future__ import annotations
 
 import inspect
 import os
+from contextlib import contextmanager
 import ssl
 import sys
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 HYBRID_GROUP = "X25519MLKEM768"
 _MINIMUM_UVICORN = "0.47"
@@ -85,8 +86,33 @@ def _handshake(server: ssl.SSLContext, client_groups: str) -> str | None:
     return client_side.group()
 
 
+@contextmanager
+def _without_client_certificates(context: ssl.SSLContext) -> Iterator[None]:
+    """Let the probe's client, which has no certificate, finish its handshakes.
+
+    The probe checks only the key exchange. With mutual TLS the server would
+    otherwise refuse it after the key exchange and report the group as missing.
+    The setting is put back before the context is handed to Uvicorn, so the
+    live listener still requires client certificates.
+    """
+    verify_mode = context.verify_mode
+    if verify_mode == ssl.CERT_NONE:
+        yield
+        return
+    context.verify_mode = ssl.CERT_NONE
+    try:
+        yield
+    finally:
+        context.verify_mode = verify_mode
+
+
 def _verify(context: ssl.SSLContext, mode: str) -> None:
     """Prove with test handshakes that the context does what the mode promises."""
+    with _without_client_certificates(context):
+        _probe(context, mode)
+
+
+def _probe(context: ssl.SSLContext, mode: str) -> None:
     try:
         group = _handshake(context, _CLASSIC_FIRST)
     except ssl.SSLError as error:
@@ -151,11 +177,25 @@ def _preflight(
     _adjust(context, mode)
 
 
-def _context_factory(mode: str) -> Callable[[Any, Callable[[], ssl.SSLContext]], ssl.SSLContext]:
-    def factory(_config: Any, default_factory: Callable[[], ssl.SSLContext]) -> ssl.SSLContext:
-        return _adjust(default_factory(), mode)
+class _HybridContextFactory:
+    """Uvicorn's ``ssl_context_factory`` for one mode.
 
-    return factory
+    A module-level class holding only the mode, so it pickles: with
+    ``workers`` above 1, Uvicorn sends its config to each worker process.
+    """
+
+    def __init__(self, mode: str):
+        self.mode = mode
+
+    def __call__(self, _config: Any, default_factory: Callable[[], ssl.SSLContext]) -> ssl.SSLContext:
+        return _adjust(default_factory(), self.mode)
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}({self.mode!r})"
+
+
+def _context_factory(mode: str) -> _HybridContextFactory:
+    return _HybridContextFactory(mode)
 
 
 def uvicorn_tls_options(
