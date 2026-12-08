@@ -452,6 +452,96 @@ def test_a_browser_leaving_mid_stream_stops_the_sandboxed_child(tmp_path):
 
 
 @pytest.mark.skipif(not _landlock_abi(), reason="sandboxed microapps need Linux with Landlock")
+def test_a_browser_leaving_before_headers_stops_the_child_and_frees_its_slot(tmp_path):
+    import json
+    import os
+    import time
+
+    root = tmp_path / "source"
+    root.mkdir()
+    (root / "orders.py").write_text("from services import Data\n")
+    (root / "services.py").write_text(
+        "import os, time\n"
+        "from pytincture.dataclass import backend_for_frontend, bff_stream\n"
+        "@backend_for_frontend\nclass Data:\n"
+        "    def __init__(self, _user): pass\n"
+        "    def read(self): return 42\n"
+        "    @bff_stream()\n"
+        "    def never_starts(self, folder: str):\n"
+        "        open(os.path.join(folder, 'pid'), 'w').write(str(os.getpid()))\n"
+        "        time.sleep(60)  # setup that holds the worker before any headers\n"
+        "        return iter(['never'])\n")
+    scratch = tmp_path / "granted"
+    scratch.mkdir()
+    build_app_manifest(root, "orders", sandbox={"write_paths": [str(scratch)]})
+    backend = wheel(tmp_path, "demo_backend", "0.1.0",
+                    {"demo_backend/apps/" + p.name: p.read_text() for p in root.iterdir()})
+    ui = wheel(tmp_path, "demo_browser", "0.1.0", {"demo_live_ui/__init__.py": "async def mount(context): pass\n"})
+    # One isolated slot in the worker: the next call only runs if the first freed it.
+    config = PytinctureConfig(bff_isolated_max_concurrency=1, bff_isolated_max_per_user=1)
+
+    async def exercise():
+        manager = LiveMicroappManager(tmp_path / "store", config, sandbox=True)
+        host = create_microapp_host(create_app(), manager, authorize=lambda scope, app: True)
+        await manager.start()
+        try:
+            release = await manager.install("orders", backend, BrowserArtifact(ui, "demo_live_ui:mount"),
+                                            approval_id="review-1",
+                                            sandbox_policy={"write_paths": [str(scratch)]})
+            body = json.dumps({"args": [], "kwargs": {"folder": str(scratch)}}).encode()
+            path = release["bff_base"] + "/classcall/services.py/Data/never_starts"
+            scope = {
+                "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+                "scheme": "http", "path": path, "raw_path": path.encode(), "query_string": b"",
+                "root_path": "", "server": ("127.0.0.1", 80), "client": ("127.0.0.1", 50000),
+                "headers": [(b"host", b"127.0.0.1"), (b"content-type", b"application/json"),
+                            (b"content-length", str(len(body)).encode())],
+            }
+            sent = False
+            messages = []
+
+            async def receive():
+                nonlocal sent
+                if not sent:
+                    sent = True
+                    return {"type": "http.request", "body": body, "more_body": False}
+                # Leave once the child is running its setup, before any headers.
+                while not (scratch / "pid").exists():
+                    await asyncio.sleep(0.05)
+                return {"type": "http.disconnect"}
+
+            async def send(message):
+                messages.append(message)
+
+            # The call timeout is 30 s: the host must return on the disconnect.
+            await asyncio.wait_for(host(scope, receive, send), timeout=10)
+            assert messages == []  # nothing was sent to a browser that had left
+            pid = int((scratch / "pid").read_text())
+            left = time.monotonic()
+            while time.monotonic() - left < 5:
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    break
+                await asyncio.sleep(0.05)
+            else:
+                pytest.fail("the sandboxed child outlived the browser by 5 s")
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=host), base_url="http://127.0.0.1") as client:
+                deadline = time.monotonic() + 5
+                while True:  # the slot is freed once the child is reaped
+                    response = await client.post(release["bff_base"] + "/classcall/services.py/Data/read",
+                                                 json={"args": [], "kwargs": {}})
+                    if response.status_code != 503 or time.monotonic() > deadline:
+                        break
+                    await asyncio.sleep(0.1)
+                assert response.status_code == 200, response.text
+                assert response.json() == 42
+        finally:
+            await manager.close()
+    asyncio.run(exercise())
+
+
+@pytest.mark.skipif(not _landlock_abi(), reason="sandboxed microapps need Linux with Landlock")
 def test_a_sandboxed_worker_never_imports_release_code(tmp_path):
     """A release module named like a host module must not run in the worker."""
     marker = tmp_path / "escaped"

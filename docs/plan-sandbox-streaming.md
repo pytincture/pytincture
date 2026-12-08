@@ -219,3 +219,9 @@ Status: built 2026-12-07 (approved the same day)
   - Tests in `tests/test_isolated_streaming.py` cover a slow launch, a cancellation during a launch, and a disconnect during startup. Each fails on the earlier code.
   - If this is wrong, a slot can be held until a launch that has already been given up on finishes: at most `start_timeout`.
   - (Claude)
+- **D-22: The live host watches for a disconnect from the end of the request body** (Stephen's second review on #441).
+  - `create_microapp_host` used to start listening only after the worker's response headers arrived. Now `body()` sets an event once it has read the last request message, and from that point the watch races the upstream `client.send`.
+  - If the browser leaves before the headers come, the send is cancelled. That drops the worker connection, the worker sees its own client disconnecting, and D-21 stops the child.
+  - Until the body is read, `body()` alone calls `receive()`, so the two never compete for messages. The same watch then carries on through forwarding, so the mid-stream case works as before.
+  - Test: `tests/test_live_microapps.py::test_a_browser_leaving_before_headers_stops_the_child_and_frees_its_slot`, through the versioned route with a real sandboxed worker that has one isolated slot. On the earlier code it times out.
+  - (Claude)

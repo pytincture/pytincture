@@ -15,6 +15,29 @@ _HOP = {b"connection", b"keep-alive", b"proxy-authenticate", b"proxy-authorizati
 _PERMISSIONS_MAX_BYTES = 16 * 1024
 
 
+async def _forward(response, watching, send):
+    """Send the worker's response on until it ends or ``watching`` (the browser leaving) does."""
+
+    async def forward():
+        response_headers = [(k, v) for k, v in response.headers.raw
+                            if k.lower() not in _HOP and k.lower() != b"cache-control"]
+        response_headers.append((b"cache-control", b"private, no-store"))
+        await send({"type": "http.response.start", "status": response.status_code,
+                    "headers": response_headers})
+        async for chunk in response.aiter_raw():
+            await send({"type": "http.response.body", "body": chunk, "more_body": True})
+        await send({"type": "http.response.body", "body": b""})
+
+    forwarding = asyncio.ensure_future(forward())
+    try:
+        await asyncio.wait({forwarding, watching}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        forwarding.cancel()
+        await asyncio.gather(forwarding, return_exceptions=True)
+    if not forwarding.cancelled() and forwarding.exception() is not None:
+        raise forwarding.exception()
+
+
 def create_microapp_host(base_app, manager, *, authorize, authorize_install=None, permissions=None):
     """Wrap an existing ASGI app with explicitly authorized live microapp routes.
 
@@ -210,6 +233,9 @@ def create_microapp_host(base_app, manager, *, authorize, authorize_install=None
             await Response(status_code=404)(scope, receive, send)
             return
         import httpx
+        # Set once body() has read the whole request: until then it owns receive().
+        body_read = asyncio.Event()
+
         async def body():
             size = 0
             while True:
@@ -220,9 +246,11 @@ def create_microapp_host(base_app, manager, *, authorize, authorize_install=None
                 size += len(chunk)
                 if size > 32 * 1024 * 1024:
                     raise ValueError("Microapp request exceeds 32 MiB")
-                yield chunk
                 if not message.get("more_body", False):
+                    body_read.set()
+                    yield chunk
                     break
+                yield chunk
         headers = [(k, v) for k, v in scope["headers"]
                    if k.lower() not in _HOP and not k.lower().startswith((b"x-pytincture-", b"x-forwarded-"))]
         if permissions is not None:
@@ -243,43 +271,48 @@ def create_microapp_host(base_app, manager, *, authorize, authorize_install=None
         target = worker["url"] + target_path
         if scope.get("query_string"):
             target += "?" + scope["query_string"].decode("ascii")
+        async def disconnected():
+            # Watch from the moment the body is sent, so a browser that leaves
+            # while the worker is still starting is noticed before any headers,
+            # and one that leaves between stream items before the next write.
+            await body_read.wait()
+            while (await receive())["type"] != "http.disconnect":
+                pass
+
         async with httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(60, read=None)) as client:
-            try:
-                request = client.build_request(scope["method"], target, headers=headers, content=body())
-                response = await client.send(request, stream=True)
-            except (httpx.HTTPError, ValueError):
-                await Response(status_code=502)(scope, receive, send)
-                return
-            async def forward():
-                response_headers = [(k, v) for k, v in response.headers.raw
-                                    if k.lower() not in _HOP and k.lower() != b"cache-control"]
-                response_headers.append((b"cache-control", b"private, no-store"))
-                await send({"type": "http.response.start", "status": response.status_code,
-                            "headers": response_headers})
-                async for chunk in response.aiter_raw():
-                    await send({"type": "http.response.body", "body": chunk, "more_body": True})
-                await send({"type": "http.response.body", "body": b""})
-
-            async def disconnected():
-                # The request body is already sent, so the next message is a
-                # disconnect. Without this, a browser that leaves while a
-                # stream waits between items is only noticed at the next write.
-                while (await receive())["type"] != "http.disconnect":
-                    pass
-
-            forwarding = asyncio.ensure_future(forward())
             watching = asyncio.ensure_future(disconnected())
+            sending = None
             try:
-                await asyncio.wait({forwarding, watching}, return_when=asyncio.FIRST_COMPLETED)
+                try:
+                    request = client.build_request(scope["method"], target, headers=headers, content=body())
+                except (httpx.HTTPError, ValueError):
+                    await Response(status_code=502)(scope, receive, send)
+                    return
+                sending = asyncio.ensure_future(client.send(request, stream=True))
+                await asyncio.wait({sending, watching}, return_when=asyncio.FIRST_COMPLETED)
+                if not sending.done():
+                    # The browser left before the worker's headers. Cancelling
+                    # drops the worker connection, which the worker sees as its
+                    # own client disconnecting.
+                    return
+                try:
+                    response = sending.result()
+                except (httpx.HTTPError, ValueError):
+                    if not watching.done():
+                        await Response(status_code=502)(scope, receive, send)
+                    return
+                try:
+                    if watching.done():
+                        return
+                    await _forward(response, watching, send)
+                finally:
+                    # Closing the upstream response drops the worker connection.
+                    await response.aclose()
             finally:
-                for task in (forwarding, watching):
+                pending = [task for task in (sending, watching) if task is not None]
+                for task in pending:
                     task.cancel()
-                await asyncio.gather(forwarding, watching, return_exceptions=True)
-                # Closing the upstream response drops the worker connection,
-                # which the worker sees as its own client disconnecting.
-                await response.aclose()
-            if not forwarding.cancelled() and forwarding.exception() is not None:
-                raise forwarding.exception()
+                await asyncio.gather(*pending, return_exceptions=True)
 
     async def environment_host(scope, receive, send):
         async def with_revision(message):
