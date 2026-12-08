@@ -35,6 +35,11 @@ class Reports:
 Import `Reports` normally from browser application code. During packaging,
 Pytincture removes the implementation and emits a proxy with matching public
 methods. Private names and undecorated classes are never registered.
+A declared `call_timeout_seconds` is built into the method's generated client,
+so the browser waits long enough. Rebuild prebuilt compiled and MicroPython
+bundles after changing a declaration, and once after upgrading from 1.0.4 or
+earlier; until then the browser stops waiting at the deployment timeout (see
+[Browser waits](configuration.md#browser-waits)).
 
 Methods default to POST. Declaring GET is an explicit contract that the method
 is parameterless, read-only, safe to repeat, and bodyless.
@@ -62,6 +67,10 @@ code—are wrapped with item, byte, idle, and wall-time limits. Tune the
 A method that takes large uploads can declare
 `@bff_limits(request_max_bytes="12MiB")`. Its callers are then checked before
 the body is read; see [uploads](configuration.md#uploads).
+In `isolated-process` mode each call's child also has a CPU-time limit. A
+CPU-bound method with a long timeout declares a matching
+`@bff_limits(isolated_cpu_seconds=...)`; see
+[per-method BFF limits](configuration.md#per-method-bff-limits).
 
 Discovery records the canonical regular source file and its SHA-256 digest.
 Execution reopens that file without following symlinks and requires the digest
