@@ -90,6 +90,13 @@ class Worker:
         return iter(["never"])
 
     @bff_stream()
+    def slow_start_pid(self):
+        import os, time
+        open("pid", "w").write(str(os.getpid()))
+        time.sleep(60)  # never starts
+        return iter(["never"])
+
+    @bff_stream()
     def dies(self):
         import os
         yield 1
@@ -298,6 +305,131 @@ def test_a_child_that_never_starts_times_out_with_the_call_timeout(module):
     with pytest.raises(IsolatedExecutionTimeout):
         run(pool.open_stream(invocation(module, "slow_start", wall_time=0.5)))
     assert time.monotonic() - started < 5
+    assert pool.active_users == {}
+
+
+def slow_launches(pool, delay, launched):
+    """Make each launch take ``delay`` seconds before the child starts."""
+    start_child = pool._start_child
+
+    def slow(call, options):
+        time.sleep(delay)
+        receiving, process = start_child(call, options)
+        launched.append(process.pid)
+        return receiving, process
+
+    pool._start_child = slow
+
+
+def running(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def released_only_after_children_stop(pool, launched):
+    """Record, at each release, whether any launched child was still running."""
+    release = pool._release
+    seen = []
+
+    def checked(subject):
+        seen.append(any(running(pid) for pid in launched))
+        release(subject)
+
+    pool._release = checked
+    return seen
+
+
+def wait_for_slots(pool, seconds=5):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline and (pool.active_users or pool._capacity._value != 2):
+        time.sleep(0.05)
+    return pool.active_users == {} and pool._capacity._value == 2
+
+
+def test_launch_time_counts_against_the_call_timeout(module):
+    pool = executor()
+    launched = []
+    slow_launches(pool, 1.5, launched)
+    seen = released_only_after_children_stop(pool, launched)
+    started = time.monotonic()
+    with pytest.raises(IsolatedExecutionTimeout):
+        run(pool.open_stream(invocation(module, "sync_items", wall_time=0.5)))
+    assert time.monotonic() - started < 1.2  # not the launch plus a fresh 0.5 s
+    assert wait_for_slots(pool)
+    assert len(launched) == 1 and not running(launched[0])
+    assert seen == [False]
+
+
+def test_cancelling_during_launch_stops_the_child_before_freeing_the_slot(module):
+    pool = executor()
+    launched = []
+    slow_launches(pool, 0.5, launched)
+    seen = released_only_after_children_stop(pool, launched)
+
+    async def exercise():
+        opening = asyncio.ensure_future(pool.open_stream(invocation(module, "sync_items")))
+        await asyncio.sleep(0.1)
+        opening.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await opening
+        assert pool.active_users == {"session-one": 1}  # held until the child is stopped
+
+    run(exercise())
+    assert wait_for_slots(pool)
+    assert len(launched) == 1 and not running(launched[0])
+    assert seen == [False]
+
+
+class _Disconnecting:
+    """A request whose browser leaves after ``delay`` seconds."""
+
+    def __init__(self, delay, scope=None):
+        self.scope = scope or {}
+        self._delay = delay
+
+    async def receive(self):
+        await asyncio.sleep(self._delay)
+        return {"type": "http.disconnect"}
+
+
+def test_a_disconnect_during_startup_cancels_the_stream(module, tmp_path, monkeypatch):
+    from fastapi import HTTPException
+    from pytincture.backend.app import _open_stream_unless_disconnected
+
+    monkeypatch.chdir(tmp_path)  # the BFF writes its pid to the working folder
+    pool = executor()
+    call = invocation(module, "slow_start_pid", wall_time=30)
+
+    async def exercise():
+        with pytest.raises(HTTPException) as caught:
+            await _open_stream_unless_disconnected(_Disconnecting(1.5), lambda: pool.open_stream(call))
+        assert caught.value.status_code == 400
+
+    started = time.monotonic()
+    run(exercise())
+    assert time.monotonic() - started < 5  # not the 30 s call timeout
+    assert gone_within(int((tmp_path / "pid").read_text()), 2)
+    assert wait_for_slots(pool)
+
+
+def test_mcp_calls_are_not_watched_for_a_disconnect(module):
+    from pytincture.backend.app import _open_stream_unless_disconnected
+
+    pool = executor()
+    request = _Disconnecting(0, scope={"pytincture.mcp_user": {"email": "user@example.test"}})
+
+    async def exercise():
+        stream = await _open_stream_unless_disconnected(
+            request, lambda: pool.open_stream(invocation(module, "sync_items")))
+        try:
+            return [record async for record in stream]
+        finally:
+            await stream.aclose()
+
+    assert len(run(exercise())) == 2
     assert pool.active_users == {}
 
 

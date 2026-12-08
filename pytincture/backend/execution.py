@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import inspect
 import json
 import math
@@ -459,6 +460,12 @@ class _FrameReader:
         return message[len(_IPC_MAGIC):_IPC_HEADER_BYTES], message[_IPC_HEADER_BYTES:]
 
 
+# Launches for @bff_stream calls, and the cleanup of launches that were given
+# up on. A pool of its own: work queued here waits only for launches queued
+# before it.
+_LAUNCH_THREADS = concurrent.futures.ThreadPoolExecutor(thread_name_prefix="pytincture-bff-launch")
+
+
 class IsolatedBFFStream:
     """One child's @bff_stream output as an async iterator of whole records.
 
@@ -672,20 +679,51 @@ class ProcessIsolatedBFFExecutor:
         """Start a child for a @bff_stream call and wait, within the call timeout, for it to start."""
         if invocation.stream_limits is None:
             raise ValueError("open_stream needs stream_limits")
+        # One deadline covers launching the child and waiting for it to start.
+        deadline = time.monotonic() + invocation.wall_time_seconds
         self._acquire(invocation.subject)
         try:
-            receiving, process = await asyncio.to_thread(
+            launching = _LAUNCH_THREADS.submit(
                 self._start_child, invocation, self._child_options(invocation))
         except BaseException:
             self._release(invocation.subject)
             raise
+        try:
+            receiving, process = await asyncio.wait_for(
+                asyncio.wrap_future(launching), max(0.0, deadline - time.monotonic()))
+        except BaseException as exc:
+            # Timed out or cancelled while launching: the launch thread may
+            # still start a child, so stop it before the slot is freed.
+            self._abandon_launch(launching, invocation.subject)
+            if isinstance(exc, asyncio.TimeoutError):
+                raise IsolatedExecutionTimeout("isolated BFF call timed out") from None
+            raise
         stream = IsolatedBFFStream(self, invocation, receiving, process)
         try:
-            await stream._wait_started(invocation.wall_time_seconds)
+            await stream._wait_started(max(0.0, deadline - time.monotonic()))
         except BaseException:
             await stream.aclose()
             raise
         return stream
+
+    def _abandon_launch(self, launching: concurrent.futures.Future, subject: str) -> None:
+        """Once a launch nobody waits for ends, stop its child, then free its slot."""
+
+        def finish() -> None:
+            try:
+                try:
+                    receiving, process = launching.result()
+                except BaseException:  # noqa: BLE001 - cancelled or failed: no child to stop
+                    return
+                _close_isolated_connection(receiving)
+                _terminate_and_reap_process(process)
+            finally:
+                self._release(subject)
+
+        # Queued behind the launch it waits for, so it never holds the only
+        # thread that launch needs. Submitting doesn't await, so this runs
+        # even when the caller's task is already cancelled.
+        _LAUNCH_THREADS.submit(finish)
 
     def execute(self, invocation: IsolatedBFFInvocation) -> bytes:
         result_limits = {

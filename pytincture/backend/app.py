@@ -25,6 +25,7 @@ from datetime import datetime
 from email.utils import formatdate
 from typing import (
     Any,
+    Awaitable,
     Callable,
     Dict,
     List,
@@ -4322,6 +4323,44 @@ async def _bounded_bff_result(
     return Response(content=payload, media_type="application/json")
 
 
+async def _open_stream_unless_disconnected(request: Request, open_stream: Callable[[], Awaitable[Any]]):
+    """Open an isolated child's stream, cancelling it if the browser leaves first.
+
+    The request body is already read, so the next ASGI message is the
+    disconnect. MCP calls feed a fake disconnect after their body, so they are
+    not watched.
+    """
+    if request.scope.get("pytincture.mcp_user") is not None:
+        return await open_stream()
+
+    async def disconnected() -> None:
+        while (await request.receive()).get("type") != "http.disconnect":
+            pass
+
+    opening = asyncio.ensure_future(open_stream())
+    watching = asyncio.ensure_future(disconnected())
+    try:
+        await asyncio.wait({opening, watching}, return_when=asyncio.FIRST_COMPLETED)
+    except BaseException:
+        watching.cancel()
+        opening.cancel()
+        opening.add_done_callback(_close_unwanted_stream)
+        raise
+    watching.cancel()
+    if not opening.done():
+        opening.cancel()
+        await asyncio.wait({opening})
+        _close_unwanted_stream(opening)
+        raise HTTPException(status_code=400, detail="Client disconnected before the BFF stream started")
+    return opening.result()
+
+
+def _close_unwanted_stream(opening: asyncio.Future) -> None:
+    # A stream that opened just as it was cancelled still holds a child.
+    if not opening.cancelled() and opening.exception() is None:
+        asyncio.ensure_future(opening.result().aclose())
+
+
 def _isolated_bff_subject(request: Request, user: Any) -> str:
     identity: list[str]
     if isinstance(user, dict) and user.get("is_authenticated") is True:
@@ -4660,7 +4699,8 @@ async def class_call(
         )
         try:
             if streaming_operation:
-                child_stream = await BFF_ISOLATED_EXECUTOR.open_stream(invocation)
+                child_stream = await _open_stream_unless_disconnected(
+                    request, lambda: BFF_ISOLATED_EXECUTOR.open_stream(invocation))
                 # The child serialized each record; forward its bytes as they are.
                 return _as_streaming_response(
                     child_stream,
