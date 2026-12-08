@@ -5,6 +5,27 @@ set when a release is published.
 
 ## Unreleased
 
+- Live microapps now run their BFF calls sandboxed by default.
+  `LiveMicroappManager(..., sandbox=False)` opts out, and `start()` names it on a
+  kernel without Landlock. A microapp declares the access it needs in its
+  manifest (`build_app_manifest(..., sandbox=...)`, `--sandbox FILE`). The
+  manager refuses a grant beyond that declaration at install and at start, and
+  `read_sandbox_request()` shows reviewers the request before approval (#430).
+- Run `@bff_stream` methods in `isolated-process` and `sandboxed-process`
+  modes instead of refusing them with 501. Each stream has its own child for
+  its whole length; bodies match trusted mode, and a disconnect, timeout or
+  limit stops the child. Generated microapp proxies and `context.streamBff`
+  can read streams, and the microapp host now notices a browser leaving while
+  a stream waits between items (#430).
+- Experimental sandboxed BFF children can no longer start processes, only
+  threads. Each call gets its own scratch folder, deleted afterwards, and
+  limited by `BFF_SANDBOX_SCRATCH_MAX_BYTES` and `BFF_SANDBOX_SCRATCH_MAX_FILES`
+  (#430).
+- Release code in a sandboxed live microapp is importable only inside the
+  confined fork server and its children (`BFF_SANDBOX_IMPORT_PATHS`), never in
+  the worker. Before, a release shipping a module named like a host module
+  could run it unconfined. Live microapp installs now refuse wheels whose
+  top-level modules are standard-library names or `pytincture` (#430).
 - Support Python 3.15 alongside 3.13 and 3.14, and run the unit tests on it
   in CI. The browser runtime stays on Pyodide's Python 3.13 (#431).
 - Send an expired browser session to the application login page when the page

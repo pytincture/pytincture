@@ -45,22 +45,58 @@ async def pytinctureBrowserBff(module, class_name, method, payload, http_method=
         raise RuntimeError('Mount the microapp before calling its backend')
     if http_method != 'POST':
         raise RuntimeError('Generated microapp calls currently require POST')
-    values = json.loads(payload)
-    if (module, class_name, method) in _envelopes:
-        args, kwargs = values['args'], values['kwargs']
-    else:
-        args, kwargs = [], values
+    args, kwargs = _split(module, class_name, method, json.loads(payload))
     value = await _context.callBff(module + '.py', class_name, method, args, kwargs)
     if hasattr(value, 'to_py'):
         value = value.to_py()
     return json.dumps(value)
 
+def _split(module, class_name, method, values):
+    if (module, class_name, method) in _envelopes:
+        return values['args'], values['kwargs']
+    return [], values
+
 def pytinctureBrowserBffSync(*args, **kwargs):
     raise RuntimeError('Await the generated method_async() microapp BFF call')
 
 class Stream:
-    def __init__(self, *args, **kwargs):
-        raise RuntimeError('Generated streaming microapp calls are not supported')
+    # Matches the standard bridge's Stream, reading through context.streamBff.
+    def __init__(self, module, class_name, method, arguments, raw=False, http_method='POST'):
+        if http_method != 'POST':
+            raise RuntimeError('Generated microapp calls currently require POST')
+        # A JSON round trip keeps later changes to the caller's objects out.
+        self.arguments = (module, class_name, method, json.dumps(arguments), raw)
+        self.reader = None
+        self.closed = False
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if self.closed:
+            raise StopAsyncIteration
+        try:
+            if self.reader is None:
+                if _context is None:
+                    raise RuntimeError('Mount the microapp before calling its backend')
+                module, class_name, method, payload, raw = self.arguments
+                args, kwargs = _split(module, class_name, method, json.loads(payload))
+                self.reader = await _context.streamBff(module + '.py', class_name, method, args, kwargs,
+                                                       {'raw': raw})
+            packet = json.loads(await self.reader.next())
+            if packet['done']:
+                await self.aclose()
+                raise StopAsyncIteration
+            return packet['value']
+        except BaseException:
+            await self.aclose()
+            raise
+
+    async def aclose(self):
+        if not self.closed:
+            self.closed = True
+            if self.reader is not None:
+                await self.reader.close()
 '''
 
 
@@ -194,8 +230,8 @@ def build_browser_wheel(backend: WheelArtifact, output_directory, *, namespace, 
                 for (cls, method), operation in get_bff_manifest(name, source=source).items():
                     if operation.get('external') or operation['kind'] != 'method':
                         continue
-                    if operation.get('stream', {}).get('enabled') or 'POST' not in operation['http_methods']:
-                        raise ValueError('Generated microapp proxies currently support non-streaming POST methods')
+                    if 'POST' not in operation['http_methods']:
+                        raise ValueError('Generated microapp proxies currently support POST methods only')
                     if any(p['kind'] in {'positional_only', 'var_positional', 'var_keyword'} for p in operation['parameters']):
                         envelopes.append((module_name(name).replace('.', '/'), cls, method))
                 public[f'{namespace}/{name}'] = _bff_stub(name, source, bridge_module=namespace + '._pytincture_rpc').encode()

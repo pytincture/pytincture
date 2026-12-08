@@ -13,13 +13,13 @@
   "assets": [
     {
       "path": "browser-runtimes.js",
-      "sha256": "7a44c46e97cedcf912fcc7cfb779dc6a29dd173c261b575fd38378b02337abeb",
-      "sri": "sha384-/nyNGQ58JwvRMm9qwyHrDPtBck1kAFhH55XQz/1XanU3YOrGEu/hu9ND1eJQwGXy"
+      "sha256": "c16a1b66e680fddfb66561976f42f6f411a4999f6f7d2e25f2655be0a1248cf1",
+      "sri": "sha384-Y06RcTluqNtuP63nOXcN0L7SmXn7sivjZeA/qR8y/Bzhsj+CKjnrEPjUBm320eaD"
     },
     {
       "path": "microapps.js",
-      "sha256": "6dc98673feb9d3c38c0b36eeb567added3e0ea2e14f50ce53977a9ce3c22cdaa",
-      "sri": "sha384-TiunBi/lptdya9DROU3trvOEphxyI8OzkLIvIw/qsLyRxZnA8Y2s3mmXsRom2qwD"
+      "sha256": "bdb33f9be2bb04449ab71da0b97c6ceec649e12ab4071a4433ff0048138b95b0",
+      "sri": "sha384-lazalUiedysvj3fhwBuNhdFMZ7Yec9K+zWLAnVcgtLdaVWSt04dR1gjO/OcJtKiR"
     },
     {
       "path": "widget-assets.js",
@@ -38,33 +38,33 @@
     },
     {
       "path": "dist/pytincture.js",
-      "sha256": "c87c8449f5813bee7296d48c2a4e1e9a1911a1ac7c2bdf9d3268c19fe045fe48",
-      "sri": "sha384-CyS997XcwgtuQo1C2cx1TJ6yEEN8zt2uSIkf0zmH3vtMexGwCv6pdDvOGpdUYKQp"
+      "sha256": "9a5daa0ad20c72d4970f82f7eba23e9b44c6147ea314ce521e4478876472fe4d",
+      "sri": "sha384-/3dYG5SCfn4V71LmFm8Q0wNAmAE9Eq8LMmKHeCkF0uAp+JvPUyZyJNM6wSy+4/Yh"
     },
     {
       "path": "dist/pytincture.js.map",
-      "sha256": "70b4d3791eaeeb4affd2907e0b93d02ca216cc3da0d32cdb8498c232b6171e48",
-      "sri": "sha384-oZAuAJ/BAp+6H0I8QMx9M5IfeOR+zJZU8F8YI9+2a/J07oIb5qQmgQOEoYxe2COV"
+      "sha256": "d4e74a0360676175f11ce2fc756e67f9dd5576ab273a4c0c682786836977353b",
+      "sri": "sha384-+OIWnjbywaklZMum2699I9y8yUlmaqp1t/0vIDQelXwSA/z2m0KxUsjJWwvkWOue"
     },
     {
       "path": "dist/pytincture.esm.js",
-      "sha256": "66bdff81ccfea62bd047108ded90fda09c530fa63f7c9aeb040feedd54eb42bb",
-      "sri": "sha384-X0LNJxqLStBEpscAYWpeW50XntIU/PlDHD3TC+UcF/FLMgSbANc4X/fG5bkYkRiU"
+      "sha256": "a481cff6ac118aa4020cbbc15dd753c20f821c809412d4a03e7830c91b75862a",
+      "sri": "sha384-KzCaA1azGMTMfvL3+xYVXUVKMNMukRwiVCVC21fUWfC+LnXvcos3Kuqc9QQUiN6L"
     },
     {
       "path": "dist/pytincture.esm.js.map",
-      "sha256": "4769e968d1fbe1821da962677a4440f5b297aa5cd414ce8f9a8d50e58c863625",
-      "sri": "sha384-5RlnkTdEHgV/ejPDi/O3RLnV2PsxnoXVouYAiMOhMqjcCswI2kPnqHBzEPaXp4Uu"
+      "sha256": "23c40206172efd3b924a491b76e09bb3d002a8c8a94b7f21e07b5e3f05ab1d7b",
+      "sri": "sha384-RCR+x1Z+LkP5/4OTSmtIuu3DpMrEIWYI1eS5QHSA6TLLu8ZVxG7cNxN0yT6Uf2SZ"
     },
     {
       "path": "dist/pytincture.min.js",
-      "sha256": "1b44b929f2dfbd405dacf8064d46b92ececbc9c32b42d1d656b9f4a8e10ccfea",
-      "sri": "sha384-/3W5AEdicLDrsqgjI+HutRnDYSDUlYSwBj29s8iUhWbdcO3EcUr4uxR6bafe0eAo"
+      "sha256": "94731b2bfffb715272af943b2dc212620ff90406eb86b1586ac5d19fcaf28244",
+      "sri": "sha384-4Yy1Q5sW2As0zU+4Z2ftkns5CudeecEmZAI9NiqMBwYU8FpAvf3yWxxQoU/LV5vI"
     },
     {
       "path": "dist/pytincture.min.js.map",
-      "sha256": "ea87aeb0f99361619959d4765585785c73280d615e71dee6a173682941e0df4d",
-      "sri": "sha384-I3paJh0hj10aw0em/RbtrmUHNiGL9WtabIoEd+1Yc29uappgj9eEWfSHzbDbP5UQ"
+      "sha256": "f0c1b176b3c7c80f7edbf1a332484c2f95b1d8d1b98d8262826d7b715129481a",
+      "sri": "sha384-9NxPWj8JnHdU10alT2jE5ZF7Ert6TvzRyj8Cpe3UT8MEHbZq1y8ynLhpBtoSSvE8"
     },
     {
       "path": "vendor/materialdesignicons/LICENSE",

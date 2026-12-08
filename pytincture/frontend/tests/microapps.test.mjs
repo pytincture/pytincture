@@ -157,3 +157,65 @@ test('an app named constructor is not mistaken for a bundled prototype property'
     await f.client.refresh(); await f.client.install('constructor');
     assert.equal(f.installed.length, 1);
 });
+
+test('streamBff splits NDJSON, passes raw text through, and aborts the fetch on close', async () => {
+    const encoder = new TextEncoder();
+    const requests = [];
+    let cancelled = 0;
+    // An open stream stays open, like a BFF waiting between items.
+    const streamOf = (chunks, open = false) => new ReadableStream({
+        start(controller) {
+            for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+            if (!open) controller.close();
+        },
+        cancel() { cancelled += 1; },
+    });
+    const bodies = {
+        feed: () => streamOf(['{"n":1}\n{"n"', ':2}\n\n']),
+        text: () => streamOf(['ab', 'c']),
+        slow: () => streamOf(['"first"\n'], true),
+    };
+    let catalog = {schema: 1, revision: 1, apps: [app()]};
+    let context;
+    const adapter = {install: async () => {}, invoke: async (item, hook, value) => { if (hook === 'mount') context = value; }};
+    const fetch = async (url, options) => {
+        if (url.endsWith('/catalog')) return new Response(JSON.stringify(catalog));
+        if (url.endsWith('/ui.whl')) return new Response(wheel);
+        const method = url.split('/').pop();
+        requests.push({method, options});
+        if (method === 'missing') return new Response('nope', {status: 404});
+        return new Response(bodies[method]());
+    };
+    const client = new MicroappClient({adapter, fetch, baseUrl: 'https://platform.test/', onError: error => { throw error; }});
+    await client.refresh();
+    await client.mount('orders', {replaceChildren() {}});
+
+    const drain = async reader => {
+        const values = [];
+        for (;;) {
+            const packet = JSON.parse(await reader.next());
+            if (packet.done) return values;
+            values.push(packet.value);
+        }
+    };
+    assert.deepEqual(await drain(await context.streamBff('services.py', 'Data', 'feed', [], {count: 2})), [{n: 1}, {n: 2}]);
+    assert.equal((await drain(await context.streamBff('services.py', 'Data', 'text', [], {}, {raw: true}))).join(''), 'abc');
+
+    const slow = await context.streamBff('services.py', 'Data', 'slow');
+    assert.deepEqual(JSON.parse(await slow.next()), {done: false, value: 'first'});
+    const signal = requests.at(-1).options.signal;
+    assert.equal(signal.aborted, false);
+    await slow.close();
+    await slow.close();
+    assert.equal(signal.aborted, true);
+    assert.equal(cancelled, 1);
+    assert.equal(JSON.parse(await slow.next()).done, true);
+
+    // Same request as callBff: POST, same origin, JSON envelope.
+    assert.equal(requests[0].options.method, 'POST');
+    assert.equal(requests[0].options.credentials, 'same-origin');
+    assert.deepEqual(JSON.parse(requests[0].options.body), {args: [], kwargs: {count: 2}});
+    await assert.rejects(context.streamBff('services.py', 'Data', 'missing'), /\(404\)/);
+    assert.equal(requests.at(-1).options.signal.aborted, true);
+    await assert.rejects(context.streamBff('../x.py', 'Data', 'feed'), /Invalid BFF target/);
+});

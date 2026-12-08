@@ -54,6 +54,66 @@ def _checked_copy(artifact, destination):
         raise ValueError("Artifact does not match approved SHA-256")
 
 
+def read_sandbox_request(backend: WheelArtifact) -> dict:
+    """The sandbox access a backend wheel declares, for review before install.
+
+    Checks the approved SHA-256 as install does, then reads only the wheel's
+    ``pytincture-app.json``: nothing is unpacked or imported. Every list is
+    empty when the app declares nothing.
+    """
+    from pytincture.backend.sandbox import SandboxPolicy
+    from pytincture.packaged_apps import MANIFEST
+
+    with tempfile.TemporaryDirectory(prefix="sandbox-request-") as folder:
+        wheel = Path(folder) / "backend.whl"
+        _checked_copy(backend, wheel)
+        try:
+            with zipfile.ZipFile(wheel) as archive:
+                entries = [info for info in archive.infolist()
+                           if info.filename.rsplit("/", 1)[-1] == MANIFEST]
+                if len(entries) != 1:
+                    raise ValueError("Backend wheel must contain exactly one pytincture-app.json")
+                if entries[0].file_size > 4 * 1024 * 1024:
+                    raise ValueError("App manifest exceeds 4 MiB")
+                document = json.loads(archive.read(entries[0]))
+        except zipfile.BadZipFile:
+            raise ValueError("Backend artifact is not a wheel") from None
+    if not isinstance(document, dict):
+        raise ValueError("Invalid packaged app manifest schema")
+    return SandboxPolicy.from_value(document.get("sandbox")).to_dict()
+
+
+def _inside(path, declared):
+    return any(path == root or path.startswith(root + "/") for root in declared)
+
+
+def _undeclared_grants(granted, declared) -> list[str]:
+    """Each grant line the declaration doesn't cover (both are SandboxPolicy)."""
+    readable = (*declared.read_paths, *declared.write_paths)
+    found = [f"read_paths: {path}" for path in granted.read_paths if not _inside(path, readable)]
+    found += [f"write_paths: {path}" for path in granted.write_paths
+              if not _inside(path, declared.write_paths)]
+    for name in ("environment", "tcp_connect_ports", "preload"):
+        allowed = set(getattr(declared, name))
+        found += [f"{name}: {value}" for value in getattr(granted, name) if value not in allowed]
+    return found
+
+
+def _release_undeclared_grants(site, distribution, grant) -> list[str]:
+    from pytincture.backend.sandbox import SandboxPolicy
+    from pytincture.packaged_apps import _load_distribution
+
+    granted = SandboxPolicy.from_value(grant)
+    if granted == SandboxPolicy():
+        return []
+    found = [dist for dist in metadata.distributions(path=[str(site)])
+             if canonicalize_name(dist.metadata["Name"]) == canonicalize_name(distribution)]
+    if len(found) != 1:
+        raise ValueError("Microapp release distribution is missing from its site")
+    declared = _load_distribution(found[0], expected_version=found[0].version).sandbox
+    return _undeclared_grants(granted, declared or SandboxPolicy())
+
+
 def _unpack_wheel(wheel, destination):
     _, _, _, tags = parse_wheel_filename(wheel.name)
     if not all(t.abi == "none" and t.platform == "any" for t in tags):
@@ -104,6 +164,22 @@ def _remove_tree(path, *, ignore_errors=False):
             raise
 
 
+def _verify_top_level(site):
+    # A release module named like a standard-library module or the framework
+    # would replace it in any process that puts the release on its import path.
+    for entry in sorted(site.iterdir()):
+        if entry.is_dir():
+            if entry.name.endswith(".dist-info") or entry.name == "__pycache__":
+                continue
+            name = entry.name
+        elif entry.suffix in {".py", ".pyc"}:
+            name = entry.stem
+        else:
+            continue
+        if name in sys.stdlib_module_names or name == "pytincture":
+            raise ValueError(f"Microapp wheels cannot provide top-level module {name}")
+
+
 def _verify_dependencies(site):
     # The process has the host framework's installed dependencies plus this
     # release's explicit wheels. There is no network dependency resolution.
@@ -135,6 +211,7 @@ def _stage_release(stage, app_id, backend, browser, dependencies, approval_id):
         path = wheels / Path(artifact.path).name
         _checked_copy(artifact, path)
         _unpack_wheel(path, site)
+    _verify_top_level(site)
     _verify_dependencies(site)
     backend_name, backend_version, _, _ = parse_wheel_filename(Path(backend.path).name)
     matches = [metadata.Distribution.at(p) for p in site.glob("*.dist-info")
@@ -184,6 +261,10 @@ def _stage_release(stage, app_id, backend, browser, dependencies, approval_id):
     return key, release
 
 
+# Any Landlock version will do for now; #430 Q1 may set a minimum.
+_MINIMUM_LANDLOCK_ABI = 1
+
+
 class LiveMicroappManager:
     """Single deployment-controller owner of one environment's app catalog.
 
@@ -191,7 +272,8 @@ class LiveMicroappManager:
     across ECS tasks are not a distributed control plane. The store must be
     private, writable only by the service account, and retained across restarts.
     """
-    def __init__(self, store, config: PytinctureConfig, *, prefix="/_microapps", readiness_timeout=30, max_releases=32):
+    def __init__(self, store, config: PytinctureConfig, *, prefix="/_microapps", readiness_timeout=30, max_releases=32,
+                 sandbox=True):
         if not re.fullmatch(r"/[A-Za-z0-9_-]+", prefix):
             raise ValueError("prefix must be a single URL path segment")
         if not isinstance(max_releases, int) or not 1 <= max_releases <= 256:
@@ -200,6 +282,9 @@ class LiveMicroappManager:
                 config.enable_microsoft_auth, config.enable_saml_auth)) and not config.session_secret:
             raise ValueError("Live authenticated workers require an explicit shared session_secret")
         self.max_releases = max_releases
+        # Each release's BFF calls run in sandboxed children unless the
+        # deployment passes sandbox=False.
+        self.sandbox = bool(sandbox)
         self.store = Path(store).resolve()
         self.store.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.config = config
@@ -230,6 +315,12 @@ class LiveMicroappManager:
         async with self._lock:
             if self._started:
                 return
+            if self.sandbox:
+                from pytincture.backend.sandbox import landlock_abi
+                if landlock_abi() < _MINIMUM_LANDLOCK_ABI:
+                    raise RuntimeError(
+                        "Live microapps run sandboxed by default, which needs Linux with Landlock "
+                        "(this kernel has none); pass sandbox=False to run them without it")
             import fcntl
             lease = (self.store / "manager.lock").open("a")
             try:
@@ -295,6 +386,14 @@ class LiveMicroappManager:
     async def _start_worker(self, key, release):
         import httpx
         directory = self.store / key
+        if self.sandbox:
+            undeclared = await asyncio.to_thread(
+                _release_undeclared_grants, directory / "site", release["distribution"],
+                release.get("sandbox_policy"))
+            if undeclared:
+                raise ValueError(
+                    f"Microapp {release['id']} release {release['version']} is granted access "
+                    "it doesn't declare:\n" + "\n".join(undeclared))
         token = secrets.token_hex(32)
         listener = socket.socket()
         listener.bind(("127.0.0.1", 0))
@@ -307,17 +406,24 @@ class LiveMicroappManager:
         # added in worker.run(), and cannot replace the framework bootstrap.
         paths = [p for p in sys.path if p and Path(p).is_dir()]
         bootstrap = f"import sys; sys.path[:0] = {([framework_root] + paths)!r}; from pytincture.microapps.worker import run; run()"
+        # Microapps may lower the host's limits, never raise them.
+        worker_config = {**self.config.to_environ(), "BFF_LIMITS_LOWER_ONLY": "true"}
+        if self.sandbox:
+            scratch = directory / "scratch"
+            scratch.mkdir(mode=0o700, exist_ok=True)
+            worker_config.update(BFF_EXECUTION_MODE="sandboxed-process",
+                                 BFF_SANDBOX_SCRATCH_PATH=str(scratch),
+                                 BFF_SANDBOX_IMPORT_PATHS=json.dumps([str(directory / "site")]),
+                                 BFF_SANDBOX_POLICY=json.dumps(release.get("sandbox_policy") or {}))
         process = None
         try:
             process = await asyncio.create_subprocess_exec(
                 sys.executable, "-I", "-c", bootstrap,
                 stdin=asyncio.subprocess.PIPE, stdout=log, stderr=log,
                 pass_fds=(listener.fileno(),))
-            payload = {"site": str(directory / "site"),
-                       # Microapps may lower the host's limits, never raise them.
-                       "config": {**self.config.to_environ(), "BFF_LIMITS_LOWER_ONLY": "true"},
+            payload = {"site": str(directory / "site"), "config": worker_config,
                        "distribution": release["distribution"], "version": release["version"],
-                       "token": token, "socket": listener.fileno()}
+                       "token": token, "socket": listener.fileno(), "sandboxed": self.sandbox}
             process.stdin.write(json.dumps(payload).encode())
             await process.stdin.drain()
             process.stdin.close()
@@ -355,12 +461,19 @@ class LiveMicroappManager:
             raise
 
     async def install(self, app_id, backend: WheelArtifact, browser: BrowserArtifact, *, approval_id,
-                      dependencies=(), activate=True):
+                      dependencies=(), activate=True, sandbox_policy=None):
         """Install an approved release; call only after your platform authorizes it.
 
         Sources must already have been downloaded by trusted provisioning (e.g.
         using an ECS task role). There is intentionally no arbitrary URL fetch.
+        ``sandbox_policy`` (experimental) grants a system microapp specific
+        access; it comes from the platform's approval record, never the wheel.
         """
+        from pytincture.backend.sandbox import SandboxPolicy
+
+        if sandbox_policy is not None and not self.sandbox:
+            raise ValueError("sandbox_policy requires a manager created with sandbox=True")
+        policy = SandboxPolicy.from_value(sandbox_policy).to_dict()
         if not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", app_id):
             raise ValueError("Invalid microapp id")
         if not isinstance(approval_id, str) or not approval_id.strip():
@@ -386,7 +499,11 @@ class LiveMicroappManager:
                     # Let the bounded file operation finish before removing its directory.
                     await staging
                     raise
+                if self.sandbox:
+                    release["sandbox_policy"] = policy
                 if key in self._releases:
+                    if self._releases[key].get("sandbox_policy") != release.get("sandbox_policy"):
+                        raise ValueError("This release is installed with a different sandbox policy")
                     worker = self._workers.get(key)
                     if not worker or worker["process"].returncode is not None:
                         await self._stop_worker(key)

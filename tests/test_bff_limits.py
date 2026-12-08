@@ -755,7 +755,7 @@ def test_microapps_can_only_lower_limits(tmp_path, seconds, allowed):
     async def exercise():
         # The host's own ceiling would allow 60 seconds.
         config = PytinctureConfig(bff_limit_ceilings={"call_timeout_seconds": 300})
-        manager = LiveMicroappManager(tmp_path / "store", config)
+        manager = LiveMicroappManager(tmp_path / "store", config, sandbox=False)
         await manager.start()
         try:
             if allowed:
