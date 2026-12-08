@@ -19,7 +19,7 @@ from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
 from pytincture.backend.application_admission import canonical_application_admission
-from pytincture.backend.limit_overrides import canonical_limit_ceilings
+from pytincture.backend.limit_overrides import canonical_limit_ceilings, parse_limit_ceilings
 from pytincture.backend.safe_paths import validate_application_name
 from pytincture.backend.storage import validate_redis_url
 from pytincture.backend.microsoft import valid_microsoft_tenant_id
@@ -612,6 +612,11 @@ class PytinctureConfig:
         "PYTINCTURE_UVICORN_ACCESS_LOG",
         "Enable sanitized path-only Uvicorn access logs.",
     )
+    tls_hybrid: Optional[str] = _setting(
+        None,
+        "PYTINCTURE_TLS_HYBRID",
+        "Hybrid post-quantum TLS on PyTincture's own HTTPS listener: prefer or require X25519MLKEM768. Unset changes nothing; behind a TLS-terminating proxy, set it on the proxy.",
+    )
     login_rate_limit_attempts: int = _setting(
         20, "AUTH_LOGIN_RATE_LIMIT_ATTEMPTS", "Password attempts per peer and window."
     )
@@ -698,7 +703,7 @@ class PytinctureConfig:
     bff_limit_ceilings: str | Mapping[str, object] = _setting(
         "",
         "BFF_LIMIT_CEILINGS",
-        "JSON object of maximum values @bff_limits may declare. Unset entries use the global value, so raising a limit is opt-in; a ceiling is never below the global value.",
+        "Optional JSON object of maximum values @bff_limits may declare. Unset entries have no cap (depth stays at most 128), except the upload limits request_max_bytes and request_ingress_timeout_seconds, which can only be raised up to an entry here; a ceiling is never below the global value.",
     )
     bff_limits_lower_only: bool = _setting(
         False,
@@ -1238,12 +1243,20 @@ class PytinctureConfig:
         object.__setattr__(self, "cookie_namespace", validate_cookie_namespace(self.cookie_namespace))
         if self.max_request_body_bytes <= 0:
             raise ValueError("max_request_body_bytes must be greater than zero")
+        tls_hybrid = (self.tls_hybrid or "").strip().lower() or None
+        if tls_hybrid not in (None, "prefer", "require"):
+            raise ValueError("PYTINCTURE_TLS_HYBRID must be prefer or require (or unset)")
+        object.__setattr__(self, "tls_hybrid", tls_hybrid)
         if self.saml_transaction_ttl_seconds <= 0:
             raise ValueError("saml_transaction_ttl_seconds must be greater than zero")
         if self.saml_response_max_bytes <= 0:
             raise ValueError("saml_response_max_bytes must be greater than zero")
         if self.enable_saml_auth and self.saml_response_max_bytes > self.max_request_body_bytes:
             raise ValueError("saml_response_max_bytes cannot exceed max_request_body_bytes")
+        upload_ceiling = parse_limit_ceilings(self.bff_limit_ceilings).get("request_max_bytes")
+        if upload_ceiling is not None and upload_ceiling > self.max_request_body_bytes:
+            # The body middleware refuses anything larger before routing.
+            raise ValueError("bff_limit_ceilings request_max_bytes cannot exceed max_request_body_bytes")
         if min(
             self.saml_acs_rate_limit_attempts,
             self.saml_acs_rate_limit_window_seconds,

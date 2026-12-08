@@ -154,6 +154,7 @@ class BFFRegistry:
         self.revalidate = revalidate
         self.prebuilt_manifest = prebuilt_manifest
         self.root = canonical_root(modules_root)
+        self._root_aliases: set[str] = {os.path.abspath(modules_root), self.root}
         self.operations: dict[BFFKey, BFFOperation] = {}
         self.failures: BFFRegistryFailures = {}
         self.loaded = False
@@ -176,7 +177,11 @@ class BFFRegistry:
     def reload(self, modules_root: str | None = None) -> dict[BFFKey, BFFOperation]:
         with self._lock:
             if modules_root is not None:
-                self.root = canonical_root(modules_root)
+                root = canonical_root(modules_root)
+                if root != self.root:
+                    self._root_aliases = set()
+                self.root = root
+                self._root_aliases.add(os.path.abspath(modules_root))
             cache: BFFManifestCache = {}
             if not self.loaded and self.prebuilt_manifest and self._manifest_loader is get_bff_manifest:
                 from pytincture.backend.bff_manifest import load_bff_manifest
@@ -199,11 +204,33 @@ class BFFRegistry:
         with self._lock:
             root = canonical_root(modules_root)
             if root != self.root or not self.loaded or self._manifest_loader is not get_bff_manifest:
-                return self.reload(root)
+                operations = self.reload(root)
+                self._root_aliases.add(os.path.abspath(modules_root))
+                return operations
+            self._root_aliases.add(os.path.abspath(modules_root))
             cache = self._manifest_cache.copy()
             self._scan(root, cache)
             self._manifest_cache = cache
             return self.operations
+
+    def cached_operation(
+        self,
+        modules_root: str,
+        relative_path: str,
+        class_name: str,
+        function_name: str,
+    ) -> BFFOperation | None:
+        """The operation from the in-memory snapshot: no file reads, no lock.
+
+        For admission, before a request holds any slot. ``operation`` must
+        still confirm it against the source before the call runs.
+        """
+        # Only roots already seen to resolve to this registry's, since
+        # resolving one again would touch the filesystem.
+        if not self.loaded or os.path.abspath(modules_root) not in self._root_aliases:
+            return None
+        key = (relative_path.replace(os.sep, "/"), class_name, function_name)
+        return self.operations.get(key)
 
     def operation(
         self,
@@ -216,6 +243,7 @@ class BFFRegistry:
             root = canonical_root(modules_root)
             if root != self.root or not self.loaded:
                 self.reload(root)
+            self._root_aliases.add(os.path.abspath(modules_root))
             key = (relative_path.replace(os.sep, "/"), class_name, function_name)
             operation = self.operations.get(key)
             if operation is None:

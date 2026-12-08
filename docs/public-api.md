@@ -34,6 +34,24 @@ Import these names from `pytincture`:
 lower-level `main()` helper and process-management implementation are not
 public APIs.
 
+`pytincture.tls.uvicorn_tls_options(config=None, *, certfile=None,
+keyfile=None, keyfile_password=None)` returns keyword arguments for
+`uvicorn.run` or `uvicorn.Config`, for apps that run `create_app()` under their
+own Uvicorn. With `PYTINCTURE_TLS_HYBRID` unset it passes the certificate files
+on unchanged. With `prefer` or `require` it adds an `ssl_context_factory`, and
+it raises `ValueError` before Uvicorn binds when the host can't provide the mode.
+`config=None` reads the environment. `launch_service()` uses the same function.
+
+```python
+import uvicorn
+from pytincture import PytinctureConfig, create_app
+from pytincture.tls import uvicorn_tls_options
+
+config = PytinctureConfig.from_env()
+uvicorn.run(create_app(config), host="0.0.0.0", port=8443,
+            **uvicorn_tls_options(config, certfile="cert.pem", keyfile="key.pem"))
+```
+
 The launcher defaults to `0.0.0.0` for normal services. When development
 email login is active, an omitted `host` safely defaults to `127.0.0.1`, and
 an explicitly routable host is rejected before the server process starts.
@@ -57,7 +75,8 @@ Import these decorators from `pytincture.dataclass`:
   hook is required at startup; standard audience/provider/issuer/tenant/role/
   operation predicates are enforced before the hook.
 - `@bff_limits(**limits)` overrides global BFF limits for a method, or a class by
-  default, within the deployment's ceilings. See
+  default, up to any configured ceilings. Raising an upload limit needs a
+  ceiling for it. See
   [per-method BFF limits](configuration.md#per-method-bff-limits).
 - `@bff_stream(raw=False, media_type="text/event-stream")` marks a method as
   streaming. Non-raw values use newline-delimited JSON framing.

@@ -241,6 +241,47 @@ timeout slightly above `BFF_STREAM_MAX_SECONDS`. Do not forward arbitrary
 client-supplied `X-Forwarded-*` values. Pytincture accepts a caller request ID
 only when it contains 1–128 letters, digits, `.`, `_`, `:`, or `-`.
 
+Behind a TLS-terminating proxy, the proxy owns the TLS key exchange, so set
+hybrid post-quantum TLS there (#433), not with `PYTINCTURE_TLS_HYBRID`.
+
+## Hybrid post-quantum TLS on PyTincture's own listener
+
+When PyTincture serves HTTPS itself (`launch_service(ssl_certfile=...,
+ssl_keyfile=...)`, or `uvicorn_tls_options` in an app that runs Uvicorn
+itself), `PYTINCTURE_TLS_HYBRID` asks for the hybrid key exchange
+`X25519MLKEM768`:
+
+| Value | Effect | Needs |
+|---|---|---|
+| unset | No change. | — |
+| `prefer` | Clients that offer `X25519MLKEM768` get it; others still connect with classic groups. | OpenSSL 3.5+, Uvicorn 0.47+ |
+| `require` | Only `X25519MLKEM768` over TLS 1.3; other clients are refused, and resumed sessions still do the key exchange. | Python 3.15+, OpenSSL 3.5+, Uvicorn 0.47+ |
+
+`prefer` keeps OpenSSL's default group order, which already puts the hybrid
+group first. On Python 3.15 PyTincture proves the result at startup with test
+handshakes in memory, and refuses to start if a system crypto policy has put a
+classic group first. On 3.13 and 3.14 there is no way to read the negotiated
+group from Python, so check it yourself after deploying.
+
+Startup stops with a message saying what to change when the mode is set without
+a certificate, on OpenSSL older than 3.5, with `require` on Python before 3.15,
+with a Uvicorn older than 0.47, or when the startup handshakes don't give the
+expected group. Check the OpenSSL your Python links with
+`python -c 'import ssl; print(ssl.OPENSSL_VERSION)'`.
+
+Check a deployment with OpenSSL 3.5 or later:
+
+```bash
+# Prints "Negotiated TLS1.3 group: X25519MLKEM768" in both modes.
+openssl s_client -connect service.example.com:8443 -groups X25519MLKEM768 </dev/null
+# Under require: refused ("Cipher is (NONE)"). Under prefer: connects with x25519.
+openssl s_client -connect service.example.com:8443 -groups x25519 </dev/null
+```
+
+On Python 3.14 and later the launcher's child process starts with
+`forkserver`, so a script that calls `launch_service()` needs the usual
+`if __name__ == "__main__":` guard.
+
 ## Health and monitoring
 
 - `GET /healthz` is the liveness probe. HTTP 200 means the worker event loop

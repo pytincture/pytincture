@@ -120,6 +120,7 @@
       "pytincture/microapps/worker_config.py",
       "pytincture/packaged_apps.py",
       "pytincture/prebuild.py",
+      "pytincture/tls.py",
       "{dist-info}/METADATA",
       "{dist-info}/RECORD",
       "{dist-info}/WHEEL",
@@ -257,6 +258,7 @@
       "pytincture/microapps/worker_config.py",
       "pytincture/packaged_apps.py",
       "pytincture/prebuild.py",
+      "pytincture/tls.py",
       "setup.cfg"
     ],
     "base_dependencies": [
