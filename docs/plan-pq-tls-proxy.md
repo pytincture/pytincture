@@ -226,7 +226,7 @@ CDK? The Lambda recipe's precedent is CloudFormation (D-8).
   own rule. The full suite gives 1543 passed. The workflow's CI run is still
   to come (it needs the PR); tick this step once it passes.
 
-### [ ] S-4: ALB `prefer` mapping, switch-over and rollback
+### [x] S-4: ALB `prefer` mapping, switch-over and rollback
 - Files: `deploy/pq-tls-alb/README.md`.
 - Values:
   - The D-7 table, with each row's TLS versions.
@@ -245,6 +245,11 @@ CDK? The Lambda recipe's precedent is CloudFormation (D-8).
     there. Record the date in the README.
   - The real ALB check is #434's.
 - Needs: nothing.
+- Done 2026-12-08: AWS's policy page was read in full, including the FIPS,
+  RFC 9151 and CNSA 2.0 tables and the cipher tables. Every name in
+  `deploy/pq-tls-alb/README.md` comes from it. For each legacy row, the
+  ciphers it would drop were compared, and only `FS-1-2-Res-2019-08` drops
+  any; that row lists them.
 
 ### [ ] S-5: Link it in
 - Files: `deploy/pq-tls-nginx/README.md`, `docs/production-deployment.md`
@@ -308,3 +313,18 @@ CDK? The Lambda recipe's precedent is CloudFormation (D-8).
   the client's groups, and real classical clients always offer it. An
   X25519-only TLS 1.2 client gets `handshake_failure`. Cost if wrong: none for
   real clients. The README notes it for anyone using an ECDSA certificate.
+- **D-12: Refines D-7. A legacy policy maps to the PQ policy with the same
+  minimum TLS version that drops none of its ciphers, according to AWS's
+  cipher tables.**
+  - TLS 1.2-only legacy policies (`TLS-1-2-2017-01`, `TLS-1-2-Ext-2018-06`,
+    `FS-1-2-2019-08`) go to `TLS13-1-2-Ext2-PQ`, not Ext1. Ext1 would drop six
+    CBC ciphers from `TLS-1-2-Ext-2018-06`, and Ext2's ciphers include every
+    other TLS13-1-2 PQ variant's.
+  - `FS-1-2-Res-*` go to `TLS13-1-2-Res-PQ`. The 2019-08 row lists the four
+    ciphers it drops.
+  - `2015-05` and `TLS-1-0-2015-04` aren't on AWS's list any more, so they
+    aren't in the table.
+  - FIPS policies map to their FIPS-PQ namesakes. TLS 1.1 minimums, RFC 9151
+    and CNSA policies have no drop-in PQ policy.
+  
+  Cost if wrong: the same as D-7, and rollback is one command.
