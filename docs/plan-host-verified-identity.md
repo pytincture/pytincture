@@ -205,7 +205,7 @@ https://github.com/pytincture/pytincture/issues/443#issuecomment-7525455598
 - Done 2026-12-08: `tests/test_live_microapp_identity.py` 13 passed, 5 runs in a row. With the
   S-2 code, the four new tests fail. Full suite 1658 passed. Replay finding in D-15.
 
-### [ ] S-4: Workers start without the platform's secrets
+### [x] S-4: Workers start without the platform's secrets
 - Files:
   - `pytincture/microapps/manager.py`: `__init__`, `_start_worker`, `install`.
   - `pytincture/microapps/environment.py`: the approved record's `settings`.
@@ -223,6 +223,11 @@ https://github.com/pytincture/pytincture/issues/443#issuecomment-7525455598
   - A capture worker records each forwarded request, and no `Cookie`, `Authorization` or
     `X-CSRF-Token` arrives.
 - Needs: S-2 and S-3. Workers can't drop the key before the host does the verifying.
+- Done 2026-12-08: `tests/test_live_microapp_worker_secrets.py` 16 passed, plus the approved-record
+  test in `tests/test_environment_microapps.py`, 5 runs in a row. With the old manager, the
+  secrets test fails: the session key was in the worker's `/proc/<pid>/environ`. The settings
+  tests fail too. The capture test passes there, because the header stripping is S-2's. Full suite
+  1675 passed.
 
 ### [ ] S-5: Acceptance through an installed microapp
 - Files: `tests/test_live_microapps.py`.
@@ -296,3 +301,23 @@ https://github.com/pytincture/pytincture/issues/443#issuecomment-7525455598
   revision. The worker sets the same scope keys `_authenticate_bff_api_token` sets, so classcall's
   scope and grant checks run unchanged. (D-4 named a flat `token_scope` field. This nests it so
   the client's grants travel too.)
+- **D-17: Six framework settings that aren't config fields still reach workers:**
+  `ALLOWED_NOAUTH_CLASSCALLS`, `BFF_POLICY_HOOK_PATH`, `BFF_DOCS_PATH`, `BFF_DOCS_TITLE`,
+  `PYTINCTURE_BROWSER_FILES` and `PYTINCTURE_PUBLIC_ASSET_PATHS` (`WORKER_PASSTHROUGH`). D-8 drops
+  the `environment` passthrough, but without these, public methods and `@bff_policy` stop working
+  in workers. The rest of it, such as password hashes, user lists and `ALLOWED_EMAILS`, stays at
+  the host. Cost if wrong: one of the six is set to something secret, which none of them is meant
+  to hold.
+- **D-18: Approved settings reach sandboxed BFF code without a separate sandbox grant.** The
+  manager adds their names to the worker's sandbox `environment`, after the undeclared-grant check.
+  The control plane approved them for this release, so a second approval would only get in the way.
+- **D-19: Settings are part of the release id when present,** so new values start a new worker
+  instead of being refused as a conflict. Releases without settings keep the ids they had.
+  Reserved names (D-9's "not a config env name") also cover the framework's other variables, the
+  process ones (`PATH`, `HOME` and the like), and the prefixes `PYTINCTURE_`, `PYTHON`, `LD_`,
+  `SAML_`, `AUTH_` and `BFF_`.
+- **D-20: A worker's login flags are derived, not copied.** `ENABLE_USER_LOGIN` is on when the host
+  signs anyone in, so protected methods still need a caller. `ENABLE_DEV_EMAIL_LOGIN` is on only for
+  a development-only host, so the worker keeps the same loopback rules. Provider flags stay off,
+  because the worker never signs anyone in. Every `PytinctureConfig` field is listed as sent or
+  withheld, and a test fails when a new field is neither.

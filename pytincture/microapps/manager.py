@@ -28,6 +28,7 @@ from packaging.version import Version
 from pytincture import PytinctureConfig
 from pytincture.packaged_apps import _relative, _digest
 from .browser_safety import validate_browser_archive
+from .worker_config import validate_settings, worker_config, worker_environment
 
 
 @dataclass(frozen=True)
@@ -204,7 +205,7 @@ def _verify_dependencies(site):
                 raise ValueError(f"Unsatisfied backend dependency: {req.name}")
 
 
-def _stage_release(stage, app_id, backend, browser, dependencies, approval_id):
+def _stage_release(stage, app_id, backend, browser, dependencies, approval_id, settings=None):
     site = stage / "site"; site.mkdir()
     wheels = stage / "wheels"; wheels.mkdir()
     for artifact in (backend, *dependencies):
@@ -247,9 +248,12 @@ def _stage_release(stage, app_id, backend, browser, dependencies, approval_id):
         raise ValueError("Browser wheel must contain importable Python packages")
     top_modules = sorted(p.stem if p.is_file() else p.name for p in public_names)
     shutil.rmtree(check)
-    identity = hashlib.sha256(json.dumps({"backend": backend.sha256,
-        "browser": browser.wheel.sha256, "entrypoint": browser.entrypoint,
-        "dependencies": [d.sha256 for d in dependencies]}, sort_keys=True).encode()).hexdigest()
+    content = {"backend": backend.sha256, "browser": browser.wheel.sha256,
+               "entrypoint": browser.entrypoint, "dependencies": [d.sha256 for d in dependencies]}
+    if settings:
+        # Approved settings are part of the release: new values start a new worker.
+        content["settings"] = settings
+    identity = hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
     key = f"{app_id}/{identity}"
     release = {"id": app_id, "release": identity, "distribution": dist.metadata["Name"],
                "version": dist.version, "application": packaged.application,
@@ -257,6 +261,8 @@ def _stage_release(stage, app_id, backend, browser, dependencies, approval_id):
                "sha256": browser.wheel.sha256, "bytes": browser_path.stat().st_size,
                "entrypoint": browser.entrypoint, "runtime": "pyodide",
                "runtime_version": browser.runtime_version, "top_modules": top_modules}}
+    if settings:
+        release["settings"] = settings
     _seal_site(site)
     return key, release
 
@@ -278,9 +284,6 @@ class LiveMicroappManager:
             raise ValueError("prefix must be a single URL path segment")
         if not isinstance(max_releases, int) or not 1 <= max_releases <= 256:
             raise ValueError("max_releases must be between 1 and 256")
-        if any((config.enable_user_login, config.enable_google_auth,
-                config.enable_microsoft_auth, config.enable_saml_auth)) and not config.session_secret:
-            raise ValueError("Live authenticated workers require an explicit shared session_secret")
         self.max_releases = max_releases
         # Each release's BFF calls run in sandboxed children unless the
         # deployment passes sandbox=False.
@@ -406,22 +409,28 @@ class LiveMicroappManager:
         # added in worker.run(), and cannot replace the framework bootstrap.
         paths = [p for p in sys.path if p and Path(p).is_dir()]
         bootstrap = f"import sys; sys.path[:0] = {([framework_root] + paths)!r}; from pytincture.microapps.worker import run; run()"
+        settings = validate_settings(release.get("settings"))
+        # Never the host's secrets: the host verifies callers (plan D-8).
         # Microapps may lower the host's limits, never raise them.
-        worker_config = {**self.config.to_environ(), "BFF_LIMITS_LOWER_ONLY": "true"}
+        config = {**worker_config(self.config), "BFF_LIMITS_LOWER_ONLY": "true"}
         if self.sandbox:
             scratch = directory / "scratch"
             scratch.mkdir(mode=0o700, exist_ok=True)
-            worker_config.update(BFF_EXECUTION_MODE="sandboxed-process",
-                                 BFF_SANDBOX_SCRATCH_PATH=str(scratch),
-                                 BFF_SANDBOX_IMPORT_PATHS=json.dumps([str(directory / "site")]),
-                                 BFF_SANDBOX_POLICY=json.dumps(release.get("sandbox_policy") or {}))
+            policy = dict(release.get("sandbox_policy") or {})
+            if settings:
+                # Approved settings reach sandboxed BFF code too (plan D-18).
+                policy["environment"] = sorted(set(policy.get("environment") or ()) | set(settings))
+            config.update(BFF_EXECUTION_MODE="sandboxed-process",
+                          BFF_SANDBOX_SCRATCH_PATH=str(scratch),
+                          BFF_SANDBOX_IMPORT_PATHS=json.dumps([str(directory / "site")]),
+                          BFF_SANDBOX_POLICY=json.dumps(policy))
         process = None
         try:
             process = await asyncio.create_subprocess_exec(
                 sys.executable, "-I", "-c", bootstrap,
                 stdin=asyncio.subprocess.PIPE, stdout=log, stderr=log,
-                pass_fds=(listener.fileno(),))
-            payload = {"site": str(directory / "site"), "config": worker_config,
+                pass_fds=(listener.fileno(),), env=worker_environment(settings))
+            payload = {"site": str(directory / "site"), "config": config,
                        "distribution": release["distribution"], "version": release["version"],
                        "token": token, "socket": listener.fileno(), "sandboxed": self.sandbox,
                        "app_id": release["id"], "release_id": release["release"]}
@@ -462,19 +471,23 @@ class LiveMicroappManager:
             raise
 
     async def install(self, app_id, backend: WheelArtifact, browser: BrowserArtifact, *, approval_id,
-                      dependencies=(), activate=True, sandbox_policy=None):
+                      dependencies=(), activate=True, sandbox_policy=None, settings=None):
         """Install an approved release; call only after your platform authorizes it.
 
         Sources must already have been downloaded by trusted provisioning (e.g.
         using an ECS task role). There is intentionally no arbitrary URL fetch.
         ``sandbox_policy`` (experimental) grants a system microapp specific
         access; it comes from the platform's approval record, never the wheel.
+        ``settings`` are the release's approved settings: string values its BFF
+        code reads from ``os.environ``. Workers get nothing else of the host's
+        environment, and never its secrets.
         """
         from pytincture.backend.sandbox import SandboxPolicy
 
         if sandbox_policy is not None and not self.sandbox:
             raise ValueError("sandbox_policy requires a manager created with sandbox=True")
         policy = SandboxPolicy.from_value(sandbox_policy).to_dict()
+        settings = validate_settings(settings)
         if not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", app_id):
             raise ValueError("Invalid microapp id")
         if not isinstance(approval_id, str) or not approval_id.strip():
@@ -493,7 +506,7 @@ class LiveMicroappManager:
             key = None
             try:
                 staging = asyncio.create_task(asyncio.to_thread(
-                    _stage_release, stage, app_id, backend, browser, dependencies, approval_id))
+                    _stage_release, stage, app_id, backend, browser, dependencies, approval_id, settings))
                 try:
                     key, release = await asyncio.shield(staging)
                 except asyncio.CancelledError:

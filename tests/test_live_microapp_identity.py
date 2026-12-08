@@ -38,6 +38,10 @@ class Who:
     def save(self, value):
         return {"saved": value}
 
+    def setting(self, name):
+        import os
+        return os.environ.get(name)
+
     @bff_external
     def ext_me(self):
         return self.me()
@@ -66,20 +70,22 @@ def who_artifacts(tmp_path):
 
 
 @asynccontextmanager
-async def signed_in_host(tmp_path, *, sandbox=False, authorize=None, permissions=None, **options):
+async def signed_in_host(tmp_path, *, sandbox=False, authorize=None, permissions=None,
+                         environment=None, settings=None, **options):
     """A real host with dev-email login, the who microapp installed, and a signed-in client."""
     backend, browser = who_artifacts(tmp_path)
+    options.setdefault("session_secret", secrets.token_urlsafe(32))
     config = PytinctureConfig(modules_path=str(tmp_path / "who-source"),
                               enable_user_login=True, enable_dev_email_login=True,
-                              session_secret=secrets.token_urlsafe(32),
-                              environment={"ALLOWED_EMAILS": EMAIL}, **options)
+                              environment={"ALLOWED_EMAILS": EMAIL, **(environment or {})}, **options)
     base = create_app(config)
     manager = LiveMicroappManager(tmp_path / "store", config, sandbox=sandbox)
     host = create_microapp_host(base, manager, authorize=authorize or (lambda scope, app: True),
                                 permissions=permissions)
     await manager.start()
     try:
-        item = await manager.install("who", backend, browser, approval_id="review")
+        extra = {} if settings is None else {"settings": settings}
+        item = await manager.install("who", backend, browser, approval_id="review", **extra)
         transport = httpx.ASGITransport(app=host)
         async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
             page = await client.get("/who/login")

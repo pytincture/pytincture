@@ -12,6 +12,7 @@ import zipfile
 from .environment_manifest import decode, encode, empty_manifest, selection, selection_id, validate_manifest
 from .manager import LiveMicroappManager, WheelArtifact, BrowserArtifact, _stage_release, _remove_tree
 from .object_store import ObjectConflict
+from .worker_config import validate_settings
 from .snapshot import build_snapshot, verify_wheel, verify_snapshot_files, MAX_BUNDLE
 
 
@@ -136,7 +137,8 @@ class EnvironmentMicroappManager(LiveMicroappManager):
         for app_id, app in sorted(lock['apps'].items()):
             backend, browser, dependencies = await self._app_artifacts(app)
             release = await self.install(app_id, backend, browser,
-                approval_id=app['approval_id'], dependencies=dependencies, activate=False)
+                approval_id=app['approval_id'], dependencies=dependencies, activate=False,
+                settings=app.get('settings'))
             releases[app_id], browser_paths[app_id] = release, Path(browser.wheel.path)
         return releases, browser_paths, await self._base_artifact(lock)
 
@@ -149,7 +151,8 @@ class EnvironmentMicroappManager(LiveMicroappManager):
             def inspect_release():
                 stage = Path(tempfile.mkdtemp(dir=self.store, prefix='inspect-'))
                 try:
-                    _, release = _stage_release(stage, app_id, backend, browser, dependencies, app['approval_id'])
+                    _, release = _stage_release(stage, app_id, backend, browser, dependencies,
+                                                app['approval_id'], validate_settings(app.get('settings')))
                     return release
                 finally:
                     _remove_tree(stage)
