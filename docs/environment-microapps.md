@@ -1,10 +1,10 @@
 # Manifest-driven environment bundles (experimental, added in 1.0.3)
 
-Install Pytincture 1.0.3 with the `microapps-s3` extra for S3, or the
+Install Pytincture 1.1.0 with the `microapps-s3` extra for S3, or the
 `microapps` extra for the local object-store adapter:
 
 ```sh
-pip install "pytincture[microapps-s3]==1.0.3"
+pip install "pytincture[microapps-s3]==1.1.0"
 ```
 
 This is an opt-in experimental API. Validate your AWS bucket, platform
@@ -139,9 +139,8 @@ must match the selected app version. The filename, `METADATA` version, Python ta
 Only the approved **browser** wheels enter the aggregate; backend wheels remain
 private. Generate that browser wheel in the trusted publishing job with
 [`pytincture-build-microapp-browser`](live-microapps.md#generate-the-browser-wheel),
-then approve its exact digest. The generator and added code checks are planned
-for 1.0.4. To try them before publication, install this checkout with
-`python -m pip install '.[microapps-s3]'`. The checks apply to microapps and the
+then approve its exact digest. The generator and added code checks were added
+in 1.0.4. The checks apply to microapps and the
 optional base UI wheel, including on cache reuse. A prebuilt aggregate must match those
 browser wheels file for file. A BFF implementation accidentally included in a
 browser artifact is rejected, not published. Browser downloads do not strip or

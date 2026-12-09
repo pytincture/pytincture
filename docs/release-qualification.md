@@ -5,6 +5,31 @@ The machine-readable evidence record is
 with `scripts/check_release_gates.py`; a final `v1.0.0` tag cannot publish until
 every gate below has durable evidence.
 
+## 1.1.0 release preparation — 2026-12-09
+
+A minor release. Live microapps run their BFF calls sandboxed by default, with
+Landlock and seccomp, and their workers no longer receive the platform's secrets:
+the host verifies each caller and forwards only the identity. It also adds
+`@bff_limits` per-method overrides, Python 3.15 support and opt-in hybrid
+post-quantum TLS. The one breaking change is in the experimental live microapp
+API (approved settings, no `session_secret`, and Landlock or `sandbox=False`).
+FastAPI, app-folder, browser and Lambda defaults are unchanged.
+
+Main at 7b1bf45 passed all 28 checks in
+[CI run 48357708377](https://github.com/pytincture/pytincture/actions/runs/48357708377),
+with the attestation job skipped as usual. The version and metadata changes must
+pass required CI again before merge and tag.
+
+Not claimed qualified:
+- the sandbox on Docker or Fargate. It is tested on rootless Podman and GitHub's
+  `ubuntu-24.04` runners only (#430, Q2), and has no minimum Landlock version yet
+  (#430, Q1).
+- hybrid TLS on AWS load balancers or a public host (#434). Its runbook (#435) is
+  not written yet.
+
+Signed-tag qualification, release attestations and protected publication remain
+required.
+
 ## 1.0.3 release preparation — 2026-11-11
 
 The release adds experimental, opt-in S3 environment bundles and a separate
