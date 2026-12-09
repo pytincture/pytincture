@@ -5,6 +5,12 @@ set when a release is published.
 
 ## Unreleased
 
+- Add deployment recipes for hybrid post-quantum TLS behind a proxy.
+  `deploy/pq-tls-alb` maps each ALB security policy to its `-PQ-` counterpart
+  for `prefer`. `deploy/pq-tls-nginx` has an Nginx image (OpenSSL 3.5+), an
+  NLB + ECS CloudFormation template for `require` or `prefer`, with the HTTP
+  redirect and HSTS the production edge audit expects, and a local Podman
+  handshake check (#433).
 - Live microapps now run their BFF calls sandboxed by default.
   `LiveMicroappManager(..., sandbox=False)` opts out, and `start()` names it on a
   kernel without Landlock. A microapp declares the access it needs in its

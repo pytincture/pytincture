@@ -242,7 +242,12 @@ client-supplied `X-Forwarded-*` values. Pytincture accepts a caller request ID
 only when it contains 1–128 letters, digits, `.`, `_`, `:`, or `-`.
 
 Behind a TLS-terminating proxy, the proxy owns the TLS key exchange, so set
-hybrid post-quantum TLS there (#433), not with `PYTINCTURE_TLS_HYBRID`.
+hybrid post-quantum TLS (X25519MLKEM768) there, not with `PYTINCTURE_TLS_HYBRID`.
+For `prefer`, see [`deploy/pq-tls-alb`](../deploy/pq-tls-alb/README.md), which
+switches an ALB's security policy. For `require`, see
+[`deploy/pq-tls-nginx`](../deploy/pq-tls-nginx/README.md), with an NLB in TCP
+mode and Nginx linked against OpenSSL 3.5+ in the same ECS task, using the
+location block above.
 
 ## Hybrid post-quantum TLS on PyTincture's own listener
 
