@@ -907,6 +907,13 @@ def test_bff_replay_capsule_lasts_as_long_as_an_active_session(
     issued_at = _decode_session_cookie(fresh_client, backend_app.SAML_SECRET_KEY)[
         "auth_issued_at"
     ]
+    # The cookie may have been re-signed a second or more after login. A clock
+    # behind its signature makes the signature's age negative, which drops the
+    # session, so the fake clock never starts before the signature.
+    _, signed_at = TimestampSigner(backend_app.SAML_SECRET_KEY).unsign(
+        fresh_client.cookies.get(_SESSION_COOKIE), return_timestamp=True
+    )
+    signed_at = signed_at.timestamp()
     now = [issued_at]
     monkeypatch.setattr(backend_app.time, "time", lambda: now[0])
     idle = backend_app.AUTH_SESSION_MAX_AGE_SECONDS
@@ -916,7 +923,7 @@ def test_bff_replay_capsule_lasts_as_long_as_an_active_session(
     # Activity keeps the session, and so the capsule, past the idle lifetime.
     step = idle // 2
     for elapsed in (*range(0, absolute, step), absolute - 1):
-        now[0] = issued_at + elapsed
+        now[0] = max(issued_at + elapsed, signed_at)
         refill = fresh_client.post("/_pytincture/state", headers=headers)
         assert refill.status_code == 200, (elapsed, refill.text)
 
