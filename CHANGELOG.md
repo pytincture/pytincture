@@ -5,6 +5,24 @@ set when a release is published.
 
 ## Unreleased
 
+- **Breaking:** live microapp workers no longer get the platform's secrets or
+  its environment. The host verifies each BFF caller and forwards only the
+  verified identity (#443):
+  - It checks the session (expiry, revocation, CSRF and browser checks) or a BFF
+    bearer token, and slides the session cookie.
+  - Workers get no cookies or tokens, and no session key, provider secrets or
+    `environment` passthrough. They get the non-secret configuration and a
+    random key of their own.
+  - A variable an app's BFF code reads now needs approving with the release, in
+    `install(..., settings=)` or the environment record's `settings`.
+  - `create_microapp_host(..., identify=)` lets a platform with its own login
+    supply the verified user.
+  - A base app wrapped in ASGI middleware passes the PyTincture app as
+    `create_microapp_host(..., pytincture_app=)`, so the host can verify its
+    sessions. Without it, wrapped apps' callers reach workers as anonymous.
+  - `LiveMicroappManager` no longer needs a shared `session_secret`.
+  - One-time BFF request proofs don't apply on live microapp routes, which never
+    received them; signed-in live calls were refused with 409 when they were on.
 - Add deployment recipes for hybrid post-quantum TLS behind a proxy.
   `deploy/pq-tls-alb` maps each ALB security policy to its `-PQ-` counterpart
   for `prefer`. `deploy/pq-tls-nginx` has an Nginx image (OpenSSL 3.5+), an

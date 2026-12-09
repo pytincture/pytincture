@@ -52,8 +52,11 @@ def validate_manifest(document, environment=None):
         if not re.fullmatch(r'[a-z][a-z0-9-]{0,63}', app_id) or not isinstance(app, dict) or type(app.get('installed')) is not bool:
             raise ValueError('Apps require a valid id and installed flag')
         if not app['installed']: continue
-        if set(app) - {'installed', 'version', 'approval_id', 'backend', 'browser', 'dependencies'}:
+        if set(app) - {'installed', 'version', 'approval_id', 'backend', 'browser', 'dependencies', 'settings'}:
             raise ValueError('Unknown installed-app fields')
+        if 'settings' in app:
+            from .worker_config import validate_settings
+            validate_settings(app['settings'])
         Version(app['version'])
         validate_artifact(app['backend'], version=app['version'])
         browser = app['browser']

@@ -2496,9 +2496,49 @@ async def require_auth(request: Request):
     return user
 
 
+async def verify_microapp_identity(request: Request, application: str) -> dict | None:
+    """The verified caller of a live microapp BFF call, or None, checked as a BFF call is.
+
+    Returns ``{"auth": "session" | "api_token", "user": ..., "token": ...}``.
+    Runs inside ``with_session``.
+    - A bearer token is checked here, as ``_authenticate_bff_api_token`` checks it.
+    - Otherwise the session: expiry, revocation and the checks of ``require_auth``.
+    - For either, the browser-request and CSRF checks also run here, because the
+      worker skips them for a forwarded identity (docs/plan-host-verified-identity.md, D-3).
+    """
+    if request.headers.get("authorization", "").partition(" ")[0].lower() == "bearer":
+        user = await _authenticate_bff_api_token(request, application)
+        _validate_bff_browser_request(request)
+        token: dict[str, Any] = {"scope": request.scope.get("pytincture.bff_api_token_scope")}
+        client = request.scope.get("pytincture.api_client")
+        if client is not None:
+            # Only what the worker's method check needs, never the secret hash.
+            token["api_client"] = {name: client[name] for name in ("client_id", "application", "grants")}
+        return {"auth": "api_token", "user": user, "token": token}
+    user = await _resolve_auth(request)
+    if not isinstance(user, dict) or user.get("is_authenticated") is not True:
+        return None
+    _validate_bff_browser_request(request)
+    _validate_csrf(request, user)
+    return {"auth": "session", "user": user}
+
+
+def _asserted_user(request: Request) -> dict | None:
+    """The identity a live microapp host verified, set only by the worker's private wrapper.
+
+    It is a scope key, which no client can set; ``pytincture.microapps.worker``
+    sets it only after checking the host's per-worker token.
+    """
+    user = request.scope.get("pytincture.asserted_user")
+    return user if isinstance(user, dict) else None
+
+
 async def _resolve_auth(request: Request):
     """Resolve the authentication hook, including synchronous test/app overrides."""
 
+    asserted = _asserted_user(request)
+    if asserted is not None:
+        return asserted
     user = require_auth(request)
     if inspect.isawaitable(user):
         user = await user
@@ -2526,6 +2566,8 @@ def _request_origin(request: Request) -> str:
 def _validate_csrf(request: Request, user: Any) -> None:
     if request.scope.get("pytincture.mcp_user") is not None or request.scope.get("pytincture.bff_api_token"):
         return
+    if _asserted_user(request) is not None:
+        return  # The live microapp host checked CSRF before forwarding.
     if request.method in {"GET", "HEAD", "OPTIONS"}:
         return
     if not isinstance(user, dict) or user.get("is_authenticated") is not True:
@@ -2586,6 +2628,8 @@ def _validate_bff_browser_request(request: Request) -> None:
     clients commonly send neither header and remain supported, but supplying
     either header opts the request into strict browser validation.
     """
+    if _asserted_user(request) is not None:
+        return  # The live microapp host checked the browser request before forwarding.
     is_read_only = request.method in {"GET", "HEAD", "OPTIONS"}
     if not is_read_only:
         content_type = request.headers.get("content-type", "").partition(";")[0]
@@ -3251,6 +3295,11 @@ def _validate_bff_replay_token(request: Request, user: Any) -> None:
     if request.scope.get("pytincture.mcp_user") is not None or request.scope.get("pytincture.bff_api_token"):
         return
     if not ENABLE_BFF_REPLAY_TOKENS:
+        return
+    if _asserted_user(request) is not None:
+        # Live microapp routes don't support request proofs: /_pytincture/state
+        # isn't proxied, so their stubs never get tokens, and every signed-in
+        # call was refused with 409. Off for them until that is built (#443, Q-2).
         return
     session_id = _bff_replay_subject(request, user)
     if session_id is None:
@@ -6691,8 +6740,7 @@ else:
     oauth = None
 
 # Add session middleware (needed to store "return_to" and user info)
-app.add_middleware(
-    RotatingSessionMiddleware,
+_SESSION_MIDDLEWARE_OPTIONS = dict(
     secret_key=SAML_SECRET_KEY,
     session_cookie=_SESSION_COOKIE,
     previous_secret_keys=AUTH_SESSION_PREVIOUS_SECRET_KEYS,
@@ -6702,6 +6750,16 @@ app.add_middleware(
     same_site=AUTH_SESSION_SAME_SITE,
     https_only=AUTH_SESSION_HTTPS_ONLY,
 )
+app.add_middleware(RotatingSessionMiddleware, **_SESSION_MIDDLEWARE_OPTIONS)
+
+
+def with_session(asgi_app):
+    """Wrap an ASGI app in this app's own session middleware: same keys, cookie and ages.
+
+    A live microapp host uses it so its proxy reads and slides the platform
+    session exactly as the base app does.
+    """
+    return RotatingSessionMiddleware(asgi_app, **_SESSION_MIDDLEWARE_OPTIONS)
 app.add_middleware(RequestBodyLimitMiddleware, max_bytes=MAX_REQUEST_BODY_BYTES)
 
 # ================

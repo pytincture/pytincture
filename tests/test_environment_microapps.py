@@ -389,3 +389,23 @@ def test_concurrent_accepted_installs_survive_before_any_builder_starts(tmp_path
             assert set(restarted._bundle['inventory']['releases']) == {'orders', 'reports'}
         finally: await restarted.close()
     asyncio.run(exercise())
+
+
+def test_approved_record_settings_reach_the_worker_and_new_values_start_a_new_release(tmp_path):
+    # Plan docs/plan-host-verified-identity.md, D-9.
+    async def exercise():
+        objects = CountingStore(tmp_path / 'objects'); current = manager(tmp_path, objects)
+        specification = {**await app_package(tmp_path, objects), 'settings': {'ORDERS_REGION': 'eu-west'}}
+        doc = empty_manifest('dev-123'); doc['apps']['orders'] = specification
+        await current.initialize(doc); await current.start()
+        try:
+            first = current.catalog()['apps'][0]['release']
+            (worker,) = [w for key, w in current._workers.items() if key.endswith(first)]
+            assert b'ORDERS_REGION=eu-west' in Path(f"/proc/{worker['process'].pid}/environ").read_bytes()
+            with pytest.raises(ValueError):
+                await current.request_install('orders', {**specification, 'settings': {'SAML_SECRET_KEY': 'x'}})
+            await current.request_install('orders', {**specification, 'settings': {'ORDERS_REGION': 'us-east'}})
+            async def moved(): return current.catalog()['apps'][0]['release'] != first
+            await eventually(moved)
+        finally: await current.close()
+    asyncio.run(exercise())
