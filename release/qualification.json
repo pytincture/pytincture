@@ -1047,6 +1047,27 @@
       ],
       "evidence_url": "https://github.com/pytincture/pytincture/actions/runs/42834325323",
       "notes": "Opt-in experimental S3 environment bundles, manifest reconciliation, standalone prebuild jobs and live browser additions. Existing FastAPI, app-folder, browser and Lambda defaults remain unchanged. Feature head passed all 28 checks; current version metadata, merge, signed tag and attested publication still require their normal CI. Real AWS/private Tenzyn integration is not claimed qualified. Owner explicitly requested merge and publication of 1.0.3 on November 11. No protection settings were changed and no independent CODEOWNER approval is claimed."
+    },
+    {
+      "version": "1.1.0",
+      "prepared_on": "2026-12-09",
+      "source_pull_requests": [
+        426,
+        427,
+        429,
+        439,
+        440,
+        441,
+        442,
+        444,
+        445,
+        446,
+        447,
+        448,
+        449
+      ],
+      "evidence_url": "https://github.com/pytincture/pytincture/actions/runs/48357708377",
+      "notes": "Minor release: sandboxed live microapp BFFs on by default (Landlock and seccomp), host-verified identity for live microapp workers, @bff_limits per-method overrides, Python 3.15 support and opt-in hybrid post-quantum TLS. The breaking change is limited to the experimental live microapp API. Main at 7b1bf45 passed 28 checks with the attestation job skipped. The sandbox is tested on rootless Podman and GitHub ubuntu-24.04 runners only, not Docker or Fargate. Hybrid TLS is not qualified on AWS load balancers or a public host (#434), and its runbook (#435) is not written. Version metadata, merge, signed tag and attested publication still require their normal CI. No protection settings were changed and no independent CODEOWNER approval is claimed."
     }
   ]
 }

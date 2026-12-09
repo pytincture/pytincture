@@ -3,7 +3,20 @@
 This project follows semantic versioning from 1.0. Dates and final entries are
 set when a release is published.
 
-## Unreleased
+## 1.1.0 — 2026-12-09
+
+Upgrading: the breaking change below is in live microapps, which are
+experimental. Everything else is opt-in or keeps today's behaviour.
+- Live microapp hosts now sandbox BFF calls by default, which needs Linux with
+  Landlock. On a kernel without it, `start()` fails and names
+  `LiveMicroappManager(..., sandbox=False)`.
+- A variable a live microapp's BFF code reads must be approved as a setting
+  with its release. Drop `session_secret` from `LiveMicroappManager`.
+- A base app wrapped in middleware passes `pytincture_app=` to
+  `create_microapp_host`.
+- Rebuild prebuilt compiled and MicroPython bundles once (see the
+  `@bff_limits` entry below).
+
 
 - **Breaking:** live microapp workers no longer get the platform's secrets or
   its environment. The host verifies each BFF caller and forwards only the
@@ -89,7 +102,7 @@ set when a release is published.
   or earlier once; until then the browser gives up at the deployment timeout
   while the server keeps working (#437).
 
-## 1.0.4 (unreleased)
+## 1.0.4 — 2026-11-17
 
 - Add a trusted microapp browser-wheel build step using the existing static BFF
   proxy generator. Keep BFF code, imports and defaults private while binding

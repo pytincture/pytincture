@@ -423,7 +423,7 @@ The existing `create_app()` API and folder-based deployments are unchanged.
 
 ## Live microapp hosting (experimental)
 
-The upcoming 1.0.4 API `pytincture.microapps.browser_wheel.build_browser_wheel(backend,
+The 1.0.4 API `pytincture.microapps.browser_wheel.build_browser_wheel(backend,
 output_directory, *, namespace, entrypoint, files=(), resources=())` builds a
 browser-only `BrowserArtifact` from an approved private `WheelArtifact` without
 importing app code. It uses the normal BFF proxy generator and binds the result

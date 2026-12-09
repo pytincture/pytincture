@@ -100,9 +100,7 @@ Only install backend code trusted within that environment's security boundary.
 
 ### Generate the browser wheel
 
-The generator and browser-code checks are planned for **1.0.4**. To try them
-before publication, install this checkout with
-`python -m pip install '.[microapps]'`.
+The generator and browser-code checks were added in 1.0.4.
 
 In the trusted publishing/build job, fetch the approved private backend wheel
 with the job's credentials, then run:
@@ -152,7 +150,7 @@ Install the explicit server extra first; the base install does not acquire the
 HTTP client used by the opt-in live host:
 
 ```sh
-pip install "pytincture[microapps]==1.0.3"
+pip install "pytincture[microapps]==1.1.0"
 ```
 
 Keep your existing base app, then explicitly wrap it:
