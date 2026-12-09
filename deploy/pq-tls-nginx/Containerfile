@@ -1,0 +1,29 @@
+# Nginx terminating hybrid post-quantum TLS in front of PyTincture (#433).
+# The official Alpine image links OpenSSL 3.5+, which has X25519MLKEM768.
+FROM docker.io/library/nginx:1.31.10-alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
+
+# Refuse to build on an OpenSSL without ML-KEM. This checks the build-time and the
+# installed library; the handshake check (check.sh) is what proves the runtime.
+RUN set -eu; \
+    built=$(nginx -V 2>&1 | sed -n 's/.*built with OpenSSL \([0-9]*\.[0-9]*\).*/\1/p'); \
+    installed=$(apk info -e -v libssl3 | sed -n 's/^libssl3-\([0-9]*\.[0-9]*\).*/\1/p'); \
+    for v in "$built" "$installed"; do \
+      major=${v%%.*}; minor=${v#*.}; \
+      if [ -z "$v" ] || [ "$major" -lt 3 ] || { [ "$major" -eq 3 ] && [ "$minor" -lt 5 ]; }; then \
+        echo "OpenSSL 3.5 or later is required (built: '$built', installed: '$installed')" >&2; exit 1; \
+      fi; \
+    done; \
+    echo "OpenSSL built $built, installed $installed"; \
+    rm -f /etc/nginx/conf.d/default.conf
+
+COPY nginx/nginx.conf /etc/nginx/nginx.conf
+COPY nginx/templates/ /etc/nginx/templates/
+COPY entrypoint.d/05-pq-tls.envsh /docker-entrypoint.d/05-pq-tls.envsh
+
+ENV PQ_TLS_MODE=require \
+    PROXY_PROTOCOL=on \
+    UPSTREAM=127.0.0.1:8070 \
+    HSTS_HEADER=max-age=31536000 \
+    NGINX_ENVSUBST_OUTPUT_DIR=/etc/nginx/conf.d
+
+EXPOSE 80 443
