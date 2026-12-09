@@ -71,7 +71,7 @@ def who_artifacts(tmp_path):
 
 @asynccontextmanager
 async def signed_in_host(tmp_path, *, sandbox=False, authorize=None, permissions=None,
-                         environment=None, settings=None, **options):
+                         environment=None, settings=None, wrap=None, **options):
     """A real host with dev-email login, the who microapp installed, and a signed-in client."""
     backend, browser = who_artifacts(tmp_path)
     options.setdefault("session_secret", secrets.token_urlsafe(32))
@@ -80,8 +80,9 @@ async def signed_in_host(tmp_path, *, sandbox=False, authorize=None, permissions
                               environment={"ALLOWED_EMAILS": EMAIL, **(environment or {})}, **options)
     base = create_app(config)
     manager = LiveMicroappManager(tmp_path / "store", config, sandbox=sandbox)
-    host = create_microapp_host(base, manager, authorize=authorize or (lambda scope, app: True),
-                                permissions=permissions)
+    outer, extra = (base, {}) if wrap is None else (wrap(base), {"pytincture_app": base})
+    host = create_microapp_host(outer, manager, authorize=authorize or (lambda scope, app: True),
+                                permissions=permissions, **extra)
     await manager.start()
     try:
         extra = {} if settings is None else {"settings": settings}
@@ -127,6 +128,26 @@ def test_a_streaming_call_in_a_sandboxed_worker_gets_the_user(tmp_path):
             response = await client.post(bff(item, "stream_me"), json=CALL, headers={"X-CSRF-Token": csrf})
             assert response.status_code == 200, response.text
             assert EMAIL in response.text
+    run(exercise())
+
+
+class PassThrough:
+    """ASGI middleware that hides the PyTincture app's state, as most wrappers do."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        await self.app(scope, receive, send)
+
+
+def test_a_wrapped_base_app_still_verifies_the_session(tmp_path):
+    # Stephen's review on #449: a wrapper hid the session verifier and the call was 401.
+    async def exercise():
+        async with signed_in_host(tmp_path, wrap=PassThrough) as (client, item, csrf, _, _m):
+            response = await client.post(bff(item, "me"), json=CALL, headers={"X-CSRF-Token": csrf})
+            assert response.status_code == 200, response.text
+            assert response.json()["email"] == EMAIL
     run(exercise())
 
 
@@ -256,3 +277,32 @@ def test_a_live_call_works_with_replay_tokens_on(tmp_path):
             response = await client.post(bff(item, "me"), json=CALL, headers={"X-CSRF-Token": csrf})
             assert response.status_code == 200, response.text
     run(exercise())
+
+
+class EnvironmentStub:
+    prefix = "/apps"
+    asset_origins = ("https://assets.example.com",)
+
+    def read_manifest(self):
+        return None
+
+
+def test_pytincture_app_must_be_a_pytincture_app_and_excludes_identify(tmp_path):
+    base = create_app(PytinctureConfig(modules_path=str(tmp_path)))
+    allow = lambda scope, app: True
+    with pytest.raises(TypeError, match="create_app"):
+        create_microapp_host(base, EnvironmentStub(), authorize=allow, pytincture_app=PassThrough(base))
+    with pytest.raises(TypeError, match="not both"):
+        create_microapp_host(PassThrough(base), EnvironmentStub(), authorize=allow,
+                             pytincture_app=base, identify=lambda scope: None)
+
+
+def test_a_wrapped_app_without_pytincture_app_is_logged_and_gets_the_environment_state(tmp_path, caplog):
+    base = create_app(PytinctureConfig(modules_path=str(tmp_path)))
+    allow = lambda scope, app: True
+    with caplog.at_level("WARNING", logger="pytincture.microapps.host"):
+        create_microapp_host(PassThrough(base), EnvironmentStub(), authorize=allow)
+    assert "pytincture_app=" in caplog.text
+    create_microapp_host(PassThrough(base), EnvironmentStub(), authorize=allow, pytincture_app=base)
+    # The base app's own pages read the environment catalog from its state, not the wrapper's.
+    assert base.state.pytincture_environment_catalog_url == "/apps/catalog"

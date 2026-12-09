@@ -4,9 +4,12 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import logging
 from urllib.parse import quote, urlsplit
 
 from starlette.responses import FileResponse, JSONResponse, Response
+
+_LOG = logging.getLogger(__name__)
 
 _HOP = {b"connection", b"keep-alive", b"proxy-authenticate", b"proxy-authorization",
         b"te", b"trailer", b"transfer-encoding", b"upgrade"}
@@ -44,7 +47,7 @@ async def _forward(response, watching, send):
 
 
 def create_microapp_host(base_app, manager, *, authorize, authorize_install=None, permissions=None,
-                         identify=None):
+                         identify=None, pytincture_app=None):
     """Wrap an existing ASGI app with explicitly authorized live microapp routes.
 
     authorize(scope, app_id) must return True (or await True). app_id is None
@@ -60,6 +63,10 @@ def create_microapp_host(base_app, manager, *, authorize, authorize_install=None
     session cookie. A platform with its own login passes identify, and checks
     CSRF for cookie-authenticated writes there.
 
+    pytincture_app is the PyTincture app when base_app wraps it in middleware,
+    which hides its state: the host verifies the session with that app's
+    verifier and key. Without it, base_app itself must be the PyTincture app.
+
     Experimental: permissions(scope, app_id) may return (or await) JSON data
     describing what the caller may do in that app, or None. It is called for
     each BFF request and reaches BFF code as platform_permissions().
@@ -67,7 +74,18 @@ def create_microapp_host(base_app, manager, *, authorize, authorize_install=None
     if not callable(authorize):
         raise TypeError("An explicit platform authorization callback is required")
 
-    backend = getattr(getattr(base_app, "state", None), "pytincture_backend", None)
+    if identify is not None and pytincture_app is not None:
+        raise TypeError("Pass identify or pytincture_app, not both")
+    if pytincture_app is not None:
+        backend = getattr(getattr(pytincture_app, "state", None), "pytincture_backend", None)
+        if backend is None:
+            raise TypeError("pytincture_app must be an app made by pytincture.create_app")
+    else:
+        backend = getattr(getattr(base_app, "state", None), "pytincture_backend", None)
+        if backend is None and identify is None:
+            # A wrapped PyTincture app lands here too; its callers would all be anonymous.
+            _LOG.warning("Live microapp host has no session verifier: workers will see anonymous "
+                         "callers. Pass pytincture_app= for a wrapped PyTincture app, or identify=.")
 
     async def verified(scope, application):
         """``{"auth", "user", "token"}`` for the caller, or None."""
@@ -86,9 +104,10 @@ def create_microapp_host(base_app, manager, *, authorize, authorize_install=None
             result = await result
         return result is True
 
-    if hasattr(manager, 'read_manifest') and hasattr(base_app, 'state'):
-        base_app.state.pytincture_environment_catalog_url = manager.prefix + '/catalog'
-        base_app.state.pytincture_environment_asset_origins = list(manager.asset_origins)
+    state_app = pytincture_app if pytincture_app is not None else base_app
+    if hasattr(manager, 'read_manifest') and hasattr(state_app, 'state'):
+        state_app.state.pytincture_environment_catalog_url = manager.prefix + '/catalog'
+        state_app.state.pytincture_environment_asset_origins = list(manager.asset_origins)
 
     async def host(scope, receive, send):
         if scope["type"] == "lifespan":

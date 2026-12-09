@@ -207,11 +207,22 @@ async def identify_user(scope):
 app = create_microapp_host(base, manager, authorize=authorize_microapp, identify=identify_user)
 ```
 
+If the PyTincture base app is wrapped in ASGI middleware, the wrapper hides the
+app's state, so pass the PyTincture app too. The host then verifies sessions with
+that app's verifier and key:
+
+```python
+base = create_app(config)
+app = create_microapp_host(MyMiddleware(base), manager, authorize=authorize_microapp,
+                           pytincture_app=base)
+```
+
 The host forwards only that identity, in a header the worker accepts only with its
 private token. The user dict becomes the BFF class's `_user`, as on a standalone
 app, and policies, per-application admission and `@bff_external` scopes still
-apply in the worker. A base app that is neither a PyTincture app nor passes
-`identify` forwards no identity: its workers see anonymous callers.
+apply in the worker. A host with no PyTincture app (as `base_app` or `pytincture_app`) and no
+`identify` forwards no identity, and logs a warning at startup: its workers see
+anonymous callers.
 
 The API routes are beneath `/_microapps` (configurable as one path segment):
 

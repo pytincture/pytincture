@@ -337,3 +337,10 @@ https://github.com/pytincture/pytincture/issues/443#issuecomment-7525455598
   until the variable is approved as a setting, which the changelog's breaking entry covers.
 - **D-22: `tls_hybrid` (#446) is withheld from workers.** Workers serve plain HTTP on loopback and
   the host owns TLS. The sent-or-withheld guard test caught it when `main` was merged in after #446.
+- **D-23: A wrapped PyTincture base app is passed as `pytincture_app=`** (Stephen's review on
+  #449). Middleware around the base app hides its `state`, so the host found no verifier and
+  forwarded every call without an identity: 401 where `main` gave 200. With `pytincture_app`, the
+  host verifies with that app's verifier and session key, and sets the environment catalog state on
+  it, where its pages read it. It can't be combined with `identify`. A host with neither logs a
+  warning, since its workers see only anonymous callers. Not chosen: walking `.app` attributes to
+  find the app, because wrappers don't all expose one. Cost if wrong: one more argument to pass.
