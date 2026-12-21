@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 
 
 const WIDGET_WHEEL = "dhxpyt-0.9.18+backend-py3-none-any.whl";
@@ -147,6 +148,61 @@ async function measureAuthenticatedBff(page, sampleCount) {
         return measurements;
     }, sampleCount);
 }
+
+test("BFF downloads stream to the chosen file, or report an unsupported browser", async ({ page, browserName }) => {
+    await loginAndStartPackagedApp(page);
+    const downloadRequests = [];
+    page.on("request", request => { if (request.url().includes("/export_file")) downloadRequests.push(request.url()); });
+    if (browserName !== "chromium") {
+        // No save dialog in these browsers: a clear result, and nothing is requested or buffered.
+        const result = await page.evaluate(async () => {
+            const {createBffDownloadCaller} = await import('/e2e_app/frontend/browser-runtimes.js');
+            return createBffDownloadCaller({application: 'e2e_app'})('e2e_data', 'E2EData', 'export_file', {},
+                {filename: 'export.bin', contentType: 'application/octet-stream'}).result;
+        });
+        expect(result).toMatchObject({status: 'failed', code: 'unsupported', bytes: 0});
+        expect(downloadRequests).toEqual([]);
+        return;
+    }
+    const megabytes = 3;
+    const outcome = await page.evaluate(async megabytes => {
+        const {createBffDownloadCaller} = await import('/e2e_app/frontend/browser-runtimes.js');
+        // Playwright can't drive the native save dialog. A file in the origin's
+        // private file system has the same handle and writable stream.
+        const root = await navigator.storage.getDirectory();
+        globalThis.showSaveFilePicker = ({suggestedName}) => root.getFileHandle(suggestedName, {create: true});
+        const saved = async name => {
+            const file = await (await root.getFileHandle(name)).getFile();
+            const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+            return {size: file.size, sha256: Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')};
+        };
+        const run = (filename, args, config = {}) => createBffDownloadCaller(
+            {application: 'e2e_app', csrfCookieName: globalThis.__pytinctureCsrfCookieName, ...config})(
+            'e2e_data', 'E2EData', 'export_file', args, {filename, contentType: 'application/octet-stream', onProgress: (received, total) => progress.push([received, total])}).result;
+        const progress = [];
+        const complete = await run('complete.bin', {megabytes});
+        const completeProgress = progress.splice(0);
+        return {
+            complete, completeFile: await saved('complete.bin'), lastProgress: completeProgress.at(-1),
+            appError: await run('error.bin', {error: true}), appErrorFile: await saved('error.bin'),
+            broken: await run('broken.bin', {megabytes, fail_after: 20}), brokenFile: await saved('broken.bin'),
+            badCsrf: await run('csrf.bin', {megabytes}, {csrfCookieName: 'no-such-cookie'}), badCsrfFile: await saved('csrf.bin'),
+        };
+    }, megabytes);
+    const size = megabytes * 1024 * 1024;
+    const expected = createHash("sha256").update(Uint8Array.from({length: size}, (_, index) => index % 256)).digest("hex");
+    expect(outcome.complete).toEqual({status: 'completed', code: null, appCode: null, httpStatus: 200, bytes: size, cleanedUp: true});
+    expect(outcome.completeFile).toEqual({size, sha256: expected});
+    expect(outcome.lastProgress).toEqual([size, size]);
+    expect(outcome.appError).toMatchObject({status: 'failed', code: 'app-error', appCode: 'export_expired', bytes: 0});
+    expect(JSON.stringify(outcome.appError)).not.toContain('not for users');
+    // The server stopped mid-file: never completed, and the partial bytes are gone.
+    expect(outcome.broken.status).toBe('failed');
+    expect(['interrupted', 'size-mismatch']).toContain(outcome.broken.code);
+    expect(outcome.broken.cleanedUp).toBe(true);
+    expect(outcome.badCsrf).toMatchObject({status: 'failed', code: 'permission-denied', httpStatus: 403, bytes: 0});
+    for (const file of [outcome.appErrorFile, outcome.brokenFile, outcome.badCsrfFile]) expect(file.size).toBe(0);
+});
 
 test("BFF regression fixes work through real Pyodide and portable transports", async ({ page }) => {
     await loginAndStartPackagedApp(page);

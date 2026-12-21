@@ -323,6 +323,11 @@ Pytincture exposes these runtime APIs on `window`:
 - `pytinctureAssets` exposes the asset ownership registry used by Widgetsets
   to avoid loading already verified assets again. See the
   [Widgetset ownership bridge](browser-runtimes.md#widgetset-asset-ownership).
+- `pytinctureBrowserBffDownload(module, className, method, payloadJson,
+  optionsJson, onProgress)` is available to portable applications. It saves a
+  BFF method's binary response to a file the user picks and returns
+  `{result, cancel}`. See
+  [saving a binary response to a file](bff-guide.md#saving-a-binary-response-to-a-file).
 
 `window.PytinctureLifecycleError` exposes the stable `stage`, `code`,
 `resource`, `requestId`, `correlationId`, and sanitized `rootCause` fields.

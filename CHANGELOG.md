@@ -3,6 +3,20 @@
 This project follows semantic versioning from 1.0. Dates and final entries are
 set when a release is published.
 
+## Unreleased
+
+- Portable browser applications can save a BFF method's binary response to a
+  file the user picks, with `pytinctureBrowserBffDownload` (#452). Bytes are
+  streamed to the file and never held in memory; a short, interrupted or
+  refused transfer is never reported as saved. It needs `showSaveFilePicker`
+  (desktop Chromium browsers in a secure context) and reports `unsupported`
+  elsewhere. Rebuild portable bundles to get it. See
+  [the BFF guide](docs/bff-guide.md#saving-a-binary-response-to-a-file).
+- A `StreamingResponse` returned by a BFF method keeps a valid declared
+  `Content-Length` (#455). Before, the header was dropped. A declared length
+  above the method's `stream_max_bytes` now gets a 413, and a body that ends
+  short of its declared length breaks the connection.
+
 ## 1.1.0 — 2026-12-09
 
 Upgrading: the breaking change below is in live microapps, which are

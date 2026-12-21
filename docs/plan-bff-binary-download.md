@@ -144,8 +144,11 @@ Must not change: existing callers, stream framing, CSRF, sign-in and origin chec
 - By hand, once: the real save dialog in Chrome, including cancelling midway over an existing file.
 - Needs: S-1, S-2
 - Ticket: #456
+- Partly done 2026-12-21: the new test passes in Chromium (whole e2e suite: 16 passed) and Firefox.
+  Still to do: WebKit, which can't start on the development machine and runs in CI, and the
+  check by hand of the real save dialog.
 
-### [ ] S-5: Documented, in the public contract, and built
+### [x] S-5: Documented, in the public contract, and built
 - Files: `contracts/public-api-v1.json`, `tests/test_contracts.py`, `docs/public-api.md`,
   `docs/bff-guide.md`, `docs/browser-runtimes.md`, `docs/contracts/bff-v1.md`, `CHANGELOG.md`,
   `pytincture/frontend/dist/` and `integrity/` (generated)
@@ -157,6 +160,9 @@ Must not change: existing callers, stream framing, CSRF, sign-in and origin chec
   built from the branch, in a clean venv, builds a portable app whose host file has the bridge.
 - Needs: S-1 to S-4
 - Ticket: #457
+- Done 2026-12-21: full suite → 1726 passed, 12 skipped; `npm test` → 101 passed; a second
+  `npm run build` changed nothing more; a wheel in a clean venv built a portable bundle whose
+  `host.js` has the bridge.
 
 ## Likely failures
 
@@ -191,3 +197,5 @@ Must not change: existing callers, stream framing, CSRF, sign-in and origin chec
   middleware sets to `private, no-store, max-age=0`. (Claude)
 - **D-19: The integrity manifest is regenerated with S-1's script change,** not left to S-5, so
   the suite stays green between steps. (Claude)
+- **D-20: S-5 was built before S-4 was fully checked.** S-4 waits only on WebKit in CI and the
+  check by hand; neither affects the docs or the built files. (Claude)

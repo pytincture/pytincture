@@ -29,6 +29,31 @@ class E2EData:
         await asyncio.sleep(37)
         return "slow"
 
+    def export_file(self, megabytes: int = 3, fail_after: int = -1, error: bool = False):
+        """A download the way an app sends one: decided when the response runs, with a length."""
+        from starlette.responses import JSONResponse, Response, StreamingResponse
+
+        block = bytes(range(256)) * 256  # 64 KiB
+        blocks = megabytes * 16
+
+        async def chunks():
+            for index in range(blocks):
+                if index == fail_after:
+                    raise RuntimeError("export check failed")
+                yield block
+
+        class Lazy(Response):
+            async def __call__(self, scope, receive, send):
+                if error:
+                    inner = JSONResponse({"error_code": "export_expired", "message": "not for users"})
+                else:
+                    inner = StreamingResponse(chunks(), media_type="application/octet-stream", headers={
+                        "Content-Length": str(blocks * len(block)),
+                        "Content-Disposition": 'attachment; filename="server-name.bin"'})
+                await inner(scope, receive, send)
+
+        return Lazy(content=b"")
+
     async def fetch(self):
         return "fetch"
 

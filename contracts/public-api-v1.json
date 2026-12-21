@@ -161,7 +161,9 @@
     "stream_write_timeout_scope": "per-frame",
     "async_browser_fetch_abort_on_cancel": true,
     "async_browser_fetch_abort_on_timeout": true,
-    "browser_stream_reader_cleanup": true
+    "browser_stream_reader_cleanup": true,
+    "streaming_response_declared_length": "preserved",
+    "portable_browser_download_global": "pytinctureBrowserBffDownload"
   },
   "appcode": {
     "contract_version": 1,

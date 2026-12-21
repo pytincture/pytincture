@@ -137,6 +137,92 @@ Sessions and generated BFF routes are scoped to the application used during
 login. Exact module-relative paths are checked against the files packaged for
 that application, so a same-named module elsewhere cannot inherit a grant.
 
+## Saving a binary response to a file
+
+Portable browser applications can save a BFF method's binary response straight
+to a file the user picks. The bytes go from the network to the file in chunks:
+they are not decoded, not held in memory, and not passed through Python.
+
+```python
+import asyncio, json
+import js
+from pyodide.ffi import create_proxy
+
+def on_export_click(event):
+    progress = create_proxy(lambda received, total: show_progress(received, total))
+    operation = js.pytinctureBrowserBffDownload(
+        "api/exports", "Exports", "download", json.dumps({"export_id": 7}),
+        json.dumps({"filename": "export.xlsx", "contentType": "application/octet-stream"}),
+        progress)
+
+    async def finish():
+        try:
+            result = await operation.result
+            report(result.status, result.code, result.appCode)
+        finally:
+            progress.destroy()  # release the callback once the result is in
+
+    asyncio.ensure_future(finish())
+```
+
+- **Call it directly from the click handler.** The save dialog opens inside the
+  call, before anything is sent. A browser refuses the dialog once the click is
+  no longer current.
+- **Options:** `filename` (the name offered in the dialog; the server's
+  `Content-Disposition` name is ignored), `contentType` (the media type the
+  response must have), and optionally `method`, `timeoutSeconds` (the wait for
+  the response to start) and `idleTimeoutSeconds` (default 60, the longest gap
+  in the data).
+- **The call returns `{result, cancel}` at once.** `cancel()` stops the request
+  and discards the partial file; it returns `false` once the file is being
+  committed. `result` never rejects.
+- **`result`** is `{status, code, appCode, httpStatus, bytes, cleanedUp}`.
+  `status` is `completed`, `cancelled` or `failed`. It is `completed` only when
+  the number of bytes received equals the response's `Content-Length` and the
+  file was committed. `cleanedUp` is `false` if the partial file could not be
+  discarded.
+
+| `code` | Meaning |
+|---|---|
+| `unsupported` | No save dialog in this browser, or not a secure context. Nothing was requested. |
+| `invalid-request` | Bad filename, media type, target or option. Nothing was requested. |
+| `sign-in-required`, `permission-denied`, `not-found`, `expired` | Status 401, 403, 404, 410. |
+| `server-error` | Any other status that is not 200. |
+| `app-error` | The method answered with JSON instead of the file. `appCode` holds its `error_code` (or `code`) if that is a short token; nothing else from the body is returned. |
+| `invalid-response` | Wrong media type, a `Content-Encoding`, or no valid `Content-Length`. |
+| `size-mismatch`, `interrupted` | The body was longer or shorter than declared, broke off, or stalled. |
+| `save-failed` | The file could not be opened, written or committed. |
+
+**Browsers.** This needs `showSaveFilePicker`, which today means desktop
+Chromium browsers over HTTPS or on localhost. Elsewhere the result is
+`unsupported`; there is no in-memory fallback. After a failed or cancelled
+download, a file the dialog created can remain, empty.
+
+**On the server**, the response must carry a `Content-Length`: without one a
+cut-off file cannot be told from a whole one, and the download is refused. A
+method can send the file in three ways:
+
+- **Return a `StreamingResponse` with a `Content-Length` header.** The stream
+  limits apply, and the call holds a BFF slot until the body ends. Raise
+  `stream_max_bytes` and `stream_max_seconds` with `@bff_limits` for files over
+  50 MiB or 300 seconds. A declared length above `stream_max_bytes` is refused
+  with 413 before any body. If the source or a limit ends the body early, the
+  connection breaks, so the browser never sees a short file as complete.
+- **Return a `Response` subclass with an empty body whose `__call__` sends
+  another response.** It runs as it is: BFF limits, timeouts and slots do not
+  cover its body, so the method must bound it itself.
+- **Return `Response(content=bytes)`** for small files, within
+  `BFF_RESULT_MAX_BYTES`. The whole file is held in memory.
+
+To report an application error, answer with JSON such as
+`{"error_code": "export_expired"}`. A JSON export must be sent with
+`Content-Disposition: attachment` so it isn't taken for an error.
+
+Do not let a proxy compress these responses: a `Content-Encoding` is refused.
+A returned `StreamingResponse` or `FileResponse` is not supported in
+`isolated-process` or `sandboxed-process` mode, and live microapps have no
+download call yet.
+
 ## Limits and streaming
 
 The bounded request body must arrive within
