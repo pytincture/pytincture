@@ -9,4 +9,11 @@ export async function setup(context) {
         JSON.stringify(context.callBffSync(module, className, method, JSON.parse(payload), {method: httpMethod}));
     globalThis.pytinctureBrowserBffStream = (module, className, method, payload, raw, httpMethod = "POST") =>
         context.streamBff(module, className, method, JSON.parse(payload), {raw, method: httpMethod});
+    // Returns {result, cancel} at once and never throws: bad JSON becomes an invalid-request result.
+    globalThis.pytinctureBrowserBffDownload = (module, className, method, payload, options, onProgress) => {
+        let args, settings = {};
+        try { args = JSON.parse(payload); settings = {...JSON.parse(options)}; } catch { settings = {}; }
+        if (onProgress) settings.onProgress = onProgress;
+        return context.downloadBff(module, className, method, args, settings);
+    };
 }

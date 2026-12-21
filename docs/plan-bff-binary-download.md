@@ -83,7 +83,7 @@ Must not change: existing callers, stream framing, CSRF, sign-in and origin chec
 
 ## Steps
 
-### [ ] S-1: The browser download function and its bridge
+### [x] S-1: The browser download function and its bridge
 - Files: `pytincture/frontend/browser-runtimes.js`, `pytincture/browser_templates/host.js.txt`,
   `pytincture/frontend/tests/browser-runtimes.test.mjs`
 - Interfaces:
@@ -109,6 +109,7 @@ Must not change: existing callers, stream framing, CSRF, sign-in and origin chec
   gives `completed`.
 - Needs: nothing
 - Ticket: #453
+- Done 2026-12-21: `npm test` → 101 passed, 18 of them new in `tests/bff-download.test.mjs`.
 
 ### [ ] S-2: The `Response` pass-through is pinned by tests
 - Files: `tests/test_bff_binary_download.py` (new)
@@ -173,3 +174,9 @@ Must not change: existing callers, stream framing, CSRF, sign-in and origin chec
   with this in it first.
 
 ## Decided while building
+
+- **D-14: `options.idleTimeoutSeconds`, default 60.** The stall limit is an option, so it can be
+  tested and so slow backends can raise it. Cost if wrong: one more option to keep. (Claude)
+- **D-15: The filename rule also refuses `: * ? " < > |`.** Windows can't save them. (Claude)
+- **D-16: Cancelling stops a pending read at once,** without waiting for the network layer to
+  report the abort. (Claude)
