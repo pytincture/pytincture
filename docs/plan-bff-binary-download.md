@@ -111,7 +111,7 @@ Must not change: existing callers, stream framing, CSRF, sign-in and origin chec
 - Ticket: #453
 - Done 2026-12-21: `npm test` → 101 passed, 18 of them new in `tests/bff-download.test.mjs`.
 
-### [ ] S-2: The `Response` pass-through is pinned by tests
+### [x] S-2: The `Response` pass-through is pinned by tests
 - Files: `tests/test_bff_binary_download.py` (new)
 - Check: `uv run --frozen python -m pytest -q -p no:cacheprovider tests/test_bff_binary_download.py`,
   over a real Uvicorn socket: an empty-body `Response` subclass sends its inner length, headers and
@@ -119,8 +119,9 @@ Must not change: existing callers, stream framing, CSRF, sign-in and origin chec
   makes the client fail; the BFF slot is free afterwards.
 - Needs: nothing
 - Ticket: #454
+- Done 2026-12-21: `tests/test_bff_binary_download.py` → 3 pass-through tests passed, no server change needed.
 
-### [ ] S-3: A streamed BFF response keeps its declared length
+### [x] S-3: A streamed BFF response keeps its declared length
 - Files: `pytincture/backend/streaming.py`, `pytincture/backend/app.py`,
   `tests/test_bff_binary_download.py`
 - Interfaces: a method returns `StreamingResponse(chunks, media_type=..., headers={"Content-Length": "<n>"})`
@@ -131,6 +132,7 @@ Must not change: existing callers, stream framing, CSRF, sign-in and origin chec
   gets 413 and frees the BFF slot. Each fails on the old code.
 - Needs: S-2 (same test file)
 - Ticket: #455
+- Done 2026-12-21: full suite → 1725 passed, 12 skipped. The 5 new streamed-length tests failed on the old code; the file passed 5 runs of 5.
 
 ### [ ] S-4: Works in real browsers against a real BFF
 - Files: `pytincture/frontend/e2e-tests/pytincture.spec.mjs`, `tests/e2e_apps/e2e_data.py`
@@ -180,3 +182,12 @@ Must not change: existing callers, stream framing, CSRF, sign-in and origin chec
 - **D-15: The filename rule also refuses `: * ? " < > |`.** Windows can't save them. (Claude)
 - **D-16: Cancelling stops a pending read at once,** without waiting for the network layer to
   report the abort. (Claude)
+- **D-17: Found while testing: without a declared length, a source that raises after the headers
+  ends the response cleanly.** The server logs the error, but the client gets status 200 and a
+  complete-looking short body. This is how streams behaved before this work. Only a declared
+  length makes the failure visible, which is what D-3 and D-11 rely on. The "Today" line saying
+  the connection breaks is true only with a length. (Claude)
+- **D-18: The pass-through keeps the inner headers except `Cache-Control`,** which the security
+  middleware sets to `private, no-store, max-age=0`. (Claude)
+- **D-19: The integrity manifest is regenerated with S-1's script change,** not left to S-5, so
+  the suite stays green between steps. (Claude)

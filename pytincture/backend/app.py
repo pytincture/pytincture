@@ -221,7 +221,11 @@ from pytincture.backend.source_loading import (
     load_source_module,
 )
 from pytincture.backend.storage import RedisDict
-from pytincture.backend.streaming import BoundedStreamingResponse, as_streaming_response
+from pytincture.backend.streaming import (
+    BoundedStreamingResponse,
+    as_streaming_response,
+    declared_content_length,
+)
 from pytincture.dataclass import (
     add_bff_docs_to_app,
     get_bff_manifest,
@@ -4473,6 +4477,22 @@ async def _bounded_bff_result(
     return Response(content=payload, media_type="application/json")
 
 
+async def _refuse_oversized_stream(result: Any, limits: BFFCallLimits) -> None:
+    """Refuse a streamed response that declares more bytes than its limit, before any body."""
+    if not isinstance(result, StreamingResponse):
+        return
+    declared = declared_content_length(result)
+    if declared is None or declared <= limits.stream_max_bytes:
+        return
+    close = getattr(result.body_iterator, "aclose", None)
+    if callable(close):
+        await close()
+    raise HTTPException(
+        status_code=413,
+        detail=limit_detail("BFF_STREAM_MAX_BYTES", limits.stream_max_bytes, declared, "streaming"),
+    )
+
+
 async def _open_stream_unless_disconnected(request: Request, open_stream: Callable[[], Awaitable[Any]]):
     """Open an isolated child's stream, cancelling it if the browser leaves first.
 
@@ -5024,6 +5044,7 @@ async def class_call(
             result = await _run_bff_thread_stage(request, func, *args, **kwargs)
 
         if is_streaming or isinstance(result, StreamingResponse):
+            await _refuse_oversized_stream(result, limits)
             return _as_streaming_response(result, raw=streaming_raw, media_type=streaming_media_type)
 
         return await _bounded_bff_result(
