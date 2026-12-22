@@ -78,8 +78,10 @@ Must not change: existing callers, stream framing, CSRF, sign-in and origin chec
 ## Open questions
 
 - **Q-1 (Stephen):** Is D-10 a contract you want to support? Doesn't block: S-2 only adds tests.
+  Accepted by the user 2026-12-22 (D-22); Stephen can still object in review.
 - **Q-2 (Stephen):** Is D-11 acceptable for `StreamingResponse` results? S-3 is built; it can be
   dropped from the PR without affecting the rest.
+  Accepted by the user 2026-12-22 (D-22); Stephen can still object in review.
 
 ## Steps
 
@@ -208,3 +210,6 @@ Must not change: existing callers, stream framing, CSRF, sign-in and origin chec
   check by hand: the old contents are gone and only a 0-byte file remains. Nothing in the save
   dialog API lets the page keep or restore them, so the guide now says so and tells apps to warn.
   Cost if wrong: none in code; the guide's wording changes. (Claude)
+- **D-22: Both open questions are accepted.** The lazy `Response` pass-through (D-10) is a
+  supported contract, and a declared `Content-Length` stays on `StreamingResponse` results (D-11).
+  Cost if wrong: D-11 can be taken out of the PR on its own; D-10 only has tests. (user, 2026-12-22)
