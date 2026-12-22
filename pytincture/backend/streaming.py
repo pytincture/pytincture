@@ -505,6 +505,14 @@ async def limited_thread_stream(
             )
 
 
+def declared_content_length(response: StreamingResponse) -> int | None:
+    """The byte count a streamed response declares, or None if absent or malformed."""
+    value = response.headers.get("content-length", "")
+    if len(value) <= 19 and value.isascii() and value.isdigit():
+        return int(value)
+    return None
+
+
 def as_streaming_response(
     result: Any,
     *,
@@ -525,7 +533,12 @@ def as_streaming_response(
     if isinstance(result, StreamingResponse):
         status_code = result.status_code
         headers = dict(result.headers)
+        # A valid declared length is kept, so a body cut short by its source
+        # or by a stream limit breaks the connection and never looks complete.
+        declared = declared_content_length(result)
         headers.pop("content-length", None)
+        if declared is not None:
+            headers["content-length"] = str(declared)
         media_type = result.media_type or media_type
         background = result.background
         result = result.body_iterator

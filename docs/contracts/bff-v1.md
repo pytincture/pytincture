@@ -142,6 +142,13 @@ Authentication, policy, validation, missing export, and method errors retain
 their HTTP status semantics; server errors are sanitized and include a
 correlation id. Responses carry `X-Request-ID`.
 
+A `StreamingResponse` returned by a method keeps a valid declared
+`Content-Length`. One above the method's `stream_max_bytes` is refused with
+`413` before any body; the response's background task still runs. A body
+that its source or a stream limit ends early, or that runs past the declared
+length, then breaks the connection. Without a declared length, such a body ends
+normally and cannot be told from a complete one.
+
 Ordinary results are encoded through a bounded iterator before a response is
 created. `BFF_RESULT_MAX_BYTES`, `BFF_RESULT_MAX_DEPTH`, and
 `BFF_RESULT_MAX_ITEMS` cap serialized output and structure; an oversized result

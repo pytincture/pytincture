@@ -618,6 +618,7 @@ __import__('importlib').invalidate_caches()`);
     BROWSER_RUNTIMES: () => BROWSER_RUNTIMES,
     bffTimeoutMs: () => bffTimeoutMs,
     createBffCaller: () => createBffCaller,
+    createBffDownloadCaller: () => createBffDownloadCaller,
     createBffStreamCaller: () => createBffStreamCaller,
     createBffSyncCaller: () => createBffSyncCaller,
     createEventCallback: () => createEventCallback,
@@ -628,6 +629,7 @@ __import__('importlib').invalidate_caches()`);
     publishLoadedAssets: () => publishLoadedAssets,
     runBrowserApplication: () => runBrowserApplication,
     sameOriginUrl: () => sameOriginUrl,
+    validDownloadFilename: () => validDownloadFilename,
     validateRuntimeManifest: () => validateRuntimeManifest,
     verifyBundle: () => verifyBundle
   });
@@ -918,6 +920,190 @@ __import__('importlib').invalidate_caches()`);
       return readBffStream(response, { raw: options.raw }, () => controller.abort());
     };
   }
+  function validDownloadFilename(name) {
+    return typeof name === "string" && name.length >= 1 && name.length <= 200 && !/[\\/:*?"<>|\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(name) && !/^[. ]|[. ]$/.test(name) && !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name);
+  }
+  function readWithin(reader, milliseconds, signal) {
+    let timer, onAbort;
+    return Promise.race([reader.read(), new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("BFF download stalled")), milliseconds);
+      onAbort = () => reject(new Error("BFF download aborted"));
+      if (signal.aborted) onAbort();
+      else signal.addEventListener("abort", onAbort);
+    })]).finally(() => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+    });
+  }
+  async function downloadErrorCode(reader, idleMs, signal) {
+    const chunks = [];
+    let size = 0;
+    try {
+      while (true) {
+        const { done, value } = await readWithin(reader, idleMs, signal);
+        if (done) break;
+        size += value.byteLength;
+        if (size > DOWNLOAD_ERROR_BODY_BYTES) return null;
+        chunks.push(value);
+      }
+      const bytes2 = new Uint8Array(size);
+      let offset = 0;
+      for (const chunk of chunks) {
+        bytes2.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      const body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes2));
+      if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+      for (const key of ["error_code", "code"]) {
+        if (typeof body[key] === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(body[key])) return body[key];
+      }
+    } catch {
+    }
+    return null;
+  }
+  function createBffDownloadCaller(config) {
+    if (!/^[A-Za-z_]\w*$/.test(config.application || "")) throw new Error("A BFF application is required");
+    return (module, className, method, args = {}, options = {}) => {
+      var _a, _b;
+      const outcome = (status, code = null, extra = {}) => Object.freeze(
+        { status, code, appCode: null, httpStatus: null, bytes: 0, cleanedUp: true, ...extra }
+      );
+      const settled = (status, code) => ({ result: Promise.resolve(outcome(status, code)), cancel: () => false });
+      let request, expectedType, idleMs;
+      try {
+        options = options || {};
+        request = bffRequest(config, module, className, method, args, options);
+        expectedType = String((_a = options.contentType) != null ? _a : "").trim().toLowerCase();
+        const idleSeconds = (_b = options.idleTimeoutSeconds) != null ? _b : 60;
+        if (!validDownloadFilename(options.filename) || !MEDIA_TYPE.test(expectedType) || !(Number.isFinite(idleSeconds) && idleSeconds > 0) || options.onProgress != null && typeof options.onProgress !== "function") throw new Error("Invalid download");
+        idleMs = Math.min(idleSeconds * 1e3, 2147483647);
+      } catch {
+        return settled("failed", "invalid-request");
+      }
+      if (globalThis.isSecureContext !== true || typeof globalThis.showSaveFilePicker !== "function") {
+        return settled("failed", "unsupported");
+      }
+      let picking;
+      try {
+        picking = Promise.resolve(globalThis.showSaveFilePicker({ suggestedName: options.filename }));
+      } catch (error) {
+        picking = Promise.reject(error);
+      }
+      const controller = new AbortController();
+      let state = "active", received = 0, lastProgress = -Infinity;
+      const cancelled = () => state === "cancelled";
+      const progress = (total, force = false) => {
+        if (!options.onProgress) return;
+        const now2 = Date.now();
+        if (!force && now2 - lastProgress < 100) return;
+        lastProgress = now2;
+        try {
+          Promise.resolve(options.onProgress(received, total)).catch(() => {
+          });
+        } catch {
+        }
+      };
+      const run = async () => {
+        var _a2, _b2;
+        let handle;
+        try {
+          handle = await picking;
+        } catch (error) {
+          return (error == null ? void 0 : error.name) === "AbortError" ? outcome("cancelled") : outcome("failed", "save-failed");
+        }
+        if (cancelled()) return outcome("cancelled");
+        let response, reader = null, writable = null;
+        const stop = async (status, code, extra = {}) => {
+          controller.abort();
+          if (reader) await reader.cancel().catch(() => {
+          });
+          let cleanedUp = true;
+          if (writable) await writable.abort().catch(() => {
+            cleanedUp = false;
+          });
+          return cancelled() ? outcome("cancelled", null, { bytes: received, cleanedUp }) : outcome(status, code, { bytes: received, cleanedUp, ...extra });
+        };
+        const headerTimer = setTimeout(() => controller.abort(), bffTimeoutMs(config, options.timeoutSeconds));
+        try {
+          response = await fetch(request.url, { ...request.init, redirect: "error", cache: "no-store", signal: controller.signal });
+        } catch {
+          return stop("failed", "interrupted");
+        } finally {
+          clearTimeout(headerTimer);
+        }
+        const httpStatus = response.status;
+        const header = (name) => {
+          var _a3;
+          return (_a3 = response.headers.get(name)) != null ? _a3 : "";
+        };
+        if (httpStatus !== 200) {
+          const code = { 401: "sign-in-required", 403: "permission-denied", 404: "not-found", 410: "expired" }[httpStatus] || "server-error";
+          return stop("failed", code, { httpStatus });
+        }
+        const type = header("content-type").split(";")[0].trim().toLowerCase();
+        const json = (value) => value === "application/json" || value.endsWith("+json");
+        const attachment = /^\s*attachment\s*(;|$)/i.test(header("content-disposition"));
+        if (json(type) && !(json(expectedType) && attachment)) {
+          reader = (_b2 = (_a2 = response.body) == null ? void 0 : _a2.getReader()) != null ? _b2 : null;
+          const appCode = reader ? await downloadErrorCode(reader, idleMs, controller.signal) : null;
+          return stop("failed", "app-error", { httpStatus, appCode });
+        }
+        const encoding = header("content-encoding").trim().toLowerCase();
+        const declared = header("content-length").trim();
+        const total = Number(declared);
+        if (type !== expectedType || encoding && encoding !== "identity" || !/^\d{1,16}$/.test(declared) || !Number.isSafeInteger(total) || !response.body) {
+          return stop("failed", "invalid-response", { httpStatus });
+        }
+        reader = response.body.getReader();
+        try {
+          writable = await handle.createWritable();
+        } catch {
+          return stop("failed", "save-failed", { httpStatus });
+        }
+        while (true) {
+          let chunk;
+          try {
+            chunk = await readWithin(reader, idleMs, controller.signal);
+          } catch {
+            return stop("failed", "interrupted", { httpStatus });
+          }
+          if (chunk.done) break;
+          received += chunk.value.byteLength;
+          if (received > total) return stop("failed", "size-mismatch", { httpStatus });
+          try {
+            for (let start = 0; start < chunk.value.byteLength; start += DOWNLOAD_WRITE_BYTES) {
+              await writable.write(chunk.value.subarray(start, start + DOWNLOAD_WRITE_BYTES));
+            }
+          } catch {
+            return stop("failed", "save-failed", { httpStatus });
+          }
+          progress(total);
+        }
+        if (cancelled()) return stop("cancelled");
+        if (received !== total) return stop("failed", "size-mismatch", { httpStatus });
+        state = "committing";
+        try {
+          await writable.close();
+        } catch {
+          return stop("failed", "save-failed", { httpStatus });
+        }
+        progress(total, true);
+        return outcome("completed", null, { httpStatus, bytes: received });
+      };
+      const result = run().catch(() => outcome("failed", "interrupted", { bytes: received, cleanedUp: false })).finally(() => {
+        state = "done";
+      });
+      return {
+        result,
+        cancel() {
+          if (state !== "active") return false;
+          state = "cancelled";
+          controller.abort();
+          return true;
+        }
+      };
+    };
+  }
   function installSources(runtime, bundle) {
     const files = bundle == null ? void 0 : bundle.files;
     if (!files || typeof files !== "object" || Array.isArray(files) || Object.keys(files).length > 256) throw new Error("Invalid Python source bundle");
@@ -1031,6 +1217,7 @@ __import__('importlib').invalidate_caches()`);
       callBff: createBffCaller(config),
       callBffSync: createBffSyncCaller(config),
       streamBff: createBffStreamCaller(config),
+      downloadBff: createBffDownloadCaller(config),
       invoke: handle.call,
       assetUrl: asset
     });
@@ -1114,13 +1301,16 @@ import ${manifest.entrypoint} as _pytincture_client`));
     await phase("application-entrypoint", manifest.entrypoint, () => handle.call("main"));
     return handle;
   }
-  var BROWSER_RUNTIMES, decodeJson, digest;
+  var BROWSER_RUNTIMES, decodeJson, digest, DOWNLOAD_WRITE_BYTES, DOWNLOAD_ERROR_BODY_BYTES, MEDIA_TYPE;
   var init_browser_runtimes = __esm({
     "browser-runtimes.js"() {
       init_microapps();
       BROWSER_RUNTIMES = Object.freeze(["pyodide", "micropython"]);
       decodeJson = (bytes2) => JSON.parse(new TextDecoder().decode(bytes2));
       digest = async (bytes2) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes2)), (b) => b.toString(16).padStart(2, "0")).join("");
+      DOWNLOAD_WRITE_BYTES = 1024 * 1024;
+      DOWNLOAD_ERROR_BODY_BYTES = 64 * 1024;
+      MEDIA_TYPE = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/;
     }
   });
 

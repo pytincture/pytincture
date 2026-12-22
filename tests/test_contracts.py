@@ -280,3 +280,12 @@ def test_contract_documentation_is_linked_and_present():
     for relative_path in required_documents:
         assert (ROOT / relative_path).is_file()
         assert relative_path in readme
+
+
+def test_portable_download_bridge_matches_contract(contract):
+    host = (ROOT / "pytincture" / "browser_templates" / "host.js.txt").read_text(encoding="utf-8")
+    runtime = (ROOT / "pytincture" / "frontend" / "browser-runtimes.js").read_text(encoding="utf-8")
+    name = contract["bff"]["portable_browser_download_global"]
+    assert f"globalThis.{name} = " in host
+    assert "downloadBff: createBffDownloadCaller(config)" in runtime
+    assert contract["bff"]["streaming_response_declared_length"] == "preserved"

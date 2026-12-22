@@ -218,6 +218,13 @@ with installed dependencies currently bypass the in-memory appcode cache so an
 updated dependency cannot leave stale source bytes in that cache. Prebuilt archives
 remain immutable snapshots and should be rebuilt after dependency changes.
 
+## Binary downloads
+
+The generated host module also defines `pytinctureBrowserBffDownload`, which
+saves a BFF method's binary response to a file the user picks. See
+[saving a binary response to a file](bff-guide.md#saving-a-binary-response-to-a-file).
+A portable bundle built before this was added has no such function: rebuild it.
+
 ## Resources, integrity and CSP
 
 A schema-2 manifest references an immutable `releases/<sha256>/` directory. Its
