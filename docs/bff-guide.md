@@ -196,7 +196,9 @@ def on_export_click(event):
 **Browsers.** This needs `showSaveFilePicker`, which today means desktop
 Chromium browsers over HTTPS or on localhost. Elsewhere the result is
 `unsupported`; there is no in-memory fallback. After a failed or cancelled
-download, a file the dialog created can remain, empty.
+download, a file the dialog created can remain, empty. That includes a file
+the user chose to replace: its old contents are not restored, so warn before
+offering to save over something the user still needs.
 
 **On the server**, the response must carry a `Content-Length`: without one a
 cut-off file cannot be told from a whole one, and the download is refused. A

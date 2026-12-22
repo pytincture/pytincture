@@ -134,7 +134,7 @@ Must not change: existing callers, stream framing, CSRF, sign-in and origin chec
 - Ticket: #455
 - Done 2026-12-21: full suite → 1725 passed, 12 skipped. The 5 new streamed-length tests failed on the old code; the file passed 5 runs of 5.
 
-### [ ] S-4: Works in real browsers against a real BFF
+### [x] S-4: Works in real browsers against a real BFF
 - Files: `pytincture/frontend/e2e-tests/pytincture.spec.mjs`, `tests/e2e_apps/e2e_data.py`
 - Check: the e2e suite passes. The page imports `browser-runtimes.js`, as the existing transport
   test does. Chromium: a multi-megabyte file from a method written in the pass-through pattern
@@ -147,6 +147,11 @@ Must not change: existing callers, stream framing, CSRF, sign-in and origin chec
 - Partly done 2026-12-21: the new test passes in Chromium (whole e2e suite: 16 passed) and Firefox.
   Still to do: WebKit, which can't start on the development machine and runs in CI, and the
   check by hand of the real save dialog.
+- Done 2026-12-22: WebKit passed in CI on pull request #458. By hand in headed Chromium with the
+  system save dialog, download slowed to 10 MB/s: 3 MB and 300 MB saves `completed`; JSON error
+  `app-error` with `appCode`; server breaking midway `interrupted` at 12.5 MB; cancel at 19.7 of
+  300 MB `cancelled`, `cleanedUp: true`, no partial or swap file left. The file chosen for
+  replacement was left empty (D-21).
 
 ### [x] S-5: Documented, in the public contract, and built
 - Files: `contracts/public-api-v1.json`, `tests/test_contracts.py`, `docs/public-api.md`,
@@ -199,3 +204,7 @@ Must not change: existing callers, stream framing, CSRF, sign-in and origin chec
   the suite stays green between steps. (Claude)
 - **D-20: S-5 was built before S-4 was fully checked.** S-4 waits only on WebKit in CI and the
   check by hand; neither affects the docs or the built files. (Claude)
+- **D-21: A cancelled or failed save over an existing file leaves that file empty.** Seen in the
+  check by hand: the old contents are gone and only a 0-byte file remains. Nothing in the save
+  dialog API lets the page keep or restore them, so the guide now says so and tells apps to warn.
+  Cost if wrong: none in code; the guide's wording changes. (Claude)
