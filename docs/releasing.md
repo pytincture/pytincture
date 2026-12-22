@@ -17,7 +17,8 @@ Only a maintained release commit with green required CI is publishable.
    active maintainers in `CODEOWNERS` so author review cannot deadlock a release.
 4. Run Python 3.13/3.14, JavaScript, browser lifecycle, Chromium/Firefox/WebKit
    Pyodide E2E, clean artifact/extras, and production topology gates.
-5. Create and push a signed `v<version>` tag at the green commit. Wait for the
+5. Create and push a signed `v<version>` tag at the green commit (see
+   [Signing the release tag](#signing-the-release-tag)). Wait for the
    tag-triggered CI, version/qualification gate, and blocker audit to pass.
 6. Publish a GitHub release from that qualified tag. The release event rebuilds
    artifacts with the commit timestamp and verifies byte reproducibility,
@@ -74,6 +75,69 @@ attestations. The pinned publish action attaches PyPI publishing attestations
 to both files. After the first successful Trusted Publishing release, revoke
 the old project token on PyPI and delete the `PYPI_PASSWORD` environment secret
 in GitHub.
+
+## Signing the release tag
+
+Release tags are annotated and signed with an SSH key. A maintainer sets this
+up once per machine.
+
+**One-time setup**
+
+1. Create a signing key with a passphrase:
+   ```bash
+   ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_signing -C "git signing key"
+   ```
+2. Add it to your GitHub account as a **signing** key. An authentication key
+   does not make tags show as verified.
+   ```bash
+   gh auth refresh -h github.com -s admin:ssh_signing_key
+   gh ssh-key add ~/.ssh/id_ed25519_signing.pub --type signing --title "<machine> signing"
+   ```
+3. Tell git to sign with it, in this repository only:
+   ```bash
+   git config gpg.format ssh
+   git config user.signingkey ~/.ssh/id_ed25519_signing
+   ```
+4. Check `git config user.email`. GitHub verifies the tag only if that address
+   is a verified email on your account; the account's `noreply` address counts.
+
+Keep the private key backed up and out of the repository.
+
+**For each release**, once required CI is green on the merge commit on `main`.
+Run the commands one at a time, so a tag that fails to sign is never followed
+by a push.
+
+```bash
+git fetch origin
+git tag -s v<version> <full commit sha> -m "Pytincture <version>"
+git cat-file -p v<version> | head -12
+git push origin v<version>
+```
+
+`git cat-file` should show the commit as `object`, you as `tagger`, and a block
+starting `-----BEGIN SSH SIGNATURE-----`. After the push, confirm GitHub agrees:
+
+```bash
+sha=$(gh api repos/pytincture/pytincture/git/refs/tags/v<version> -q .object.sha)
+gh api repos/pytincture/pytincture/git/tags/$sha -q '.verification | "\(.verified) \(.reason)"'
+```
+
+It should print `true valid`. Then wait for the tag-triggered CI before
+publishing the GitHub release.
+
+**If signing fails with `agent refused operation`.** A desktop SSH agent can
+list every key in `~/.ssh` without having unlocked it. Git then hands the
+signing to the agent, which refuses. Bypass the agent for the one command, so
+git reads the key and asks for the passphrase in the terminal:
+
+```bash
+SSH_AUTH_SOCK= git tag -s v<version> <full commit sha> -m "Pytincture <version>"
+```
+
+Nothing is created when signing fails, so the command can simply be run again.
+A tag that has been pushed is another matter: do not move or delete it on your
+own. If it is unsigned or on the wrong commit, stop and agree the next step
+with another maintainer before anything is published from it.
 
 ## 1.0.0 owner exceptions
 
