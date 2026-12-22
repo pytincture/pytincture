@@ -253,6 +253,20 @@ function bffError(status, className, method, getHeader) {
     return error;
 }
 
+// An expired session goes to the application's login page, as it does for
+// generated clients. The path comes from the bound application, never from the
+// page URL, which may carry a query or fragment. The error is still raised, so
+// the caller doesn't mistake the call for one that returned data, and nothing
+// waits on a navigation the user may cancel.
+function bffFailure(config, status, className, method, getHeader) {
+    const error = bffError(status, className, method, getHeader);
+    if (status === 401) {
+        error.sign_in_required = true;
+        try { if (globalThis.location) globalThis.location.href = `/${config.application}/login`; } catch { /* no page to navigate */ }
+    }
+    return error;
+}
+
 // Outwait the server so its typed timeout error arrives. A method's declared
 // timeout wins over the deployment value the page supplied at load.
 export function bffTimeoutMs(config, declaredSeconds) {
@@ -266,7 +280,7 @@ export function createBffCaller(config) {
     return async (module, className, method, args = {}, options = {}) => {
         const request = bffRequest(config, module, className, method, args, options);
         const response = await fetch(request.url, {...request.init, signal: AbortSignal.timeout(Math.ceil(bffTimeoutMs(config, options.timeoutSeconds)))});
-        if (!response.ok) throw bffError(response.status, className, method, name => response.headers?.get(name));
+        if (!response.ok) throw bffFailure(config, response.status, className, method, name => response.headers?.get(name));
         return response.json();
     };
 }
@@ -278,7 +292,7 @@ export function createBffSyncCaller(config) {
         request.open(init.method, url, false);
         for (const [name, value] of Object.entries(init.headers)) request.setRequestHeader(name, value);
         request.send(init.body ?? null);
-        if (request.status < 200 || request.status >= 300) throw bffError(request.status, className, method, name => request.getResponseHeader(name));
+        if (request.status < 200 || request.status >= 300) throw bffFailure(config, request.status, className, method, name => request.getResponseHeader(name));
         return JSON.parse(request.responseText);
     };
 }
@@ -288,7 +302,7 @@ export function createBffStreamCaller(config) {
         const {url, init} = bffRequest(config, module, className, method, args, options);
         const controller = new AbortController();
         const response = await fetch(url, {...init, signal: controller.signal});
-        if (!response.ok) { controller.abort(); throw bffError(response.status, className, method, name => response.headers?.get(name)); }
+        if (!response.ok) { controller.abort(); throw bffFailure(config, response.status, className, method, name => response.headers?.get(name)); }
         return readBffStream(response, {raw: options.raw}, () => controller.abort());
     };
 }

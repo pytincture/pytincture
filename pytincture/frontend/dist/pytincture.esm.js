@@ -874,6 +874,17 @@ function bffError(status, className, method, getHeader) {
   error.limit_value = valid ? value : null;
   return error;
 }
+function bffFailure(config, status, className, method, getHeader) {
+  const error = bffError(status, className, method, getHeader);
+  if (status === 401) {
+    error.sign_in_required = true;
+    try {
+      if (globalThis.location) globalThis.location.href = `/${config.application}/login`;
+    } catch {
+    }
+  }
+  return error;
+}
 function bffTimeoutMs(config, declaredSeconds) {
   var _a;
   const seconds = [declaredSeconds, (_a = config.bffTimeouts) == null ? void 0 : _a.callSeconds, 30].find((value) => Number.isFinite(value) && value > 0);
@@ -884,7 +895,7 @@ function createBffCaller(config) {
   return async (module, className, method, args = {}, options = {}) => {
     const request = bffRequest(config, module, className, method, args, options);
     const response = await fetch(request.url, { ...request.init, signal: AbortSignal.timeout(Math.ceil(bffTimeoutMs(config, options.timeoutSeconds))) });
-    if (!response.ok) throw bffError(response.status, className, method, (name) => {
+    if (!response.ok) throw bffFailure(config, response.status, className, method, (name) => {
       var _a;
       return (_a = response.headers) == null ? void 0 : _a.get(name);
     });
@@ -899,7 +910,7 @@ function createBffSyncCaller(config) {
     request.open(init.method, url, false);
     for (const [name, value] of Object.entries(init.headers)) request.setRequestHeader(name, value);
     request.send((_a = init.body) != null ? _a : null);
-    if (request.status < 200 || request.status >= 300) throw bffError(request.status, className, method, (name) => request.getResponseHeader(name));
+    if (request.status < 200 || request.status >= 300) throw bffFailure(config, request.status, className, method, (name) => request.getResponseHeader(name));
     return JSON.parse(request.responseText);
   };
 }
@@ -910,7 +921,7 @@ function createBffStreamCaller(config) {
     const response = await fetch(url, { ...init, signal: controller.signal });
     if (!response.ok) {
       controller.abort();
-      throw bffError(response.status, className, method, (name) => {
+      throw bffFailure(config, response.status, className, method, (name) => {
         var _a;
         return (_a = response.headers) == null ? void 0 : _a.get(name);
       });

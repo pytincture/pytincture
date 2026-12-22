@@ -298,6 +298,52 @@ test('all portable BFF clients expose bounded limit headers without reading erro
     }
 });
 
+test('an expired session sends every portable BFF client to the application login', async () => {
+    const original = {fetch:globalThis.fetch, document:globalThis.document, xhr:globalThis.XMLHttpRequest, location:globalThis.location};
+    let status = 401;
+    const headers = new Headers();
+    const neverRead = () => { throw new Error('error body must not be read'); };
+    globalThis.document = {cookie:''};
+    globalThis.fetch = async () => ({ok:false, status, headers, text:neverRead, json:neverRead});
+    globalThis.XMLHttpRequest = class {
+        get status() { return status; }
+        open() {}
+        setRequestHeader() {}
+        send() {}
+        getResponseHeader(name) { return headers.get(name); }
+        get responseText() { return neverRead(); }
+    };
+    const config = {application:'demo'};
+    const callers = {
+        async: () => createBffCaller(config)('api','Service','rows'),
+        sync: async () => createBffSyncCaller(config)('api','Service','rows'),
+        stream: () => createBffStreamCaller(config)('api','Service','rows'),
+    };
+    try {
+        for (const [name, call] of Object.entries(callers)) {
+            // The page URL carries a query and a fragment; the login path must not be built from it.
+            globalThis.location = {href:'https://app.example/demo/?runtime=x#/orders'};
+            await assert.rejects(call(), error => error.status_code === 401 && error.sign_in_required === true
+                && error.message === 'BFF Service.rows failed (401)', name);
+            assert.equal(globalThis.location.href, '/demo/login', name);
+        }
+        for (status of [403, 413, 500]) for (const [name, call] of Object.entries(callers)) {
+            globalThis.location = {href:'https://app.example/demo/'};
+            await assert.rejects(call(), error => error.status_code === status && error.sign_in_required === undefined, name);
+            assert.equal(globalThis.location.href, 'https://app.example/demo/', `${name} ${status}`);
+        }
+        // Without a page to navigate (a worker, a test), the error is still raised.
+        status = 401;
+        delete globalThis.location;
+        await assert.rejects(callers.async(), error => error.status_code === 401);
+    } finally {
+        globalThis.fetch = original.fetch;
+        globalThis.document = original.document;
+        globalThis.XMLHttpRequest = original.xhr;
+        if (original.location === undefined) delete globalThis.location; else globalThis.location = original.location;
+    }
+});
+
 test('mutation verbs retain bodies and CSRF in sync, async and stream transports', async () => {
     const {createBffSyncCaller, createBffStreamCaller} = await import('../browser-runtimes.js');
     const previous = {document: globalThis.document, fetch: globalThis.fetch, XMLHttpRequest: globalThis.XMLHttpRequest};
