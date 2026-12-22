@@ -1,10 +1,10 @@
 # Manifest-driven environment bundles (experimental, added in 1.0.3)
 
-Install Pytincture 1.1.0 with the `microapps-s3` extra for S3, or the
+Install Pytincture 1.2.0 with the `microapps-s3` extra for S3, or the
 `microapps` extra for the local object-store adapter:
 
 ```sh
-pip install "pytincture[microapps-s3]==1.1.0"
+pip install "pytincture[microapps-s3]==1.2.0"
 ```
 
 This is an opt-in experimental API. Validate your AWS bucket, platform

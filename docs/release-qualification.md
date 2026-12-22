@@ -5,6 +5,35 @@ The machine-readable evidence record is
 with `scripts/check_release_gates.py`; a final `v1.0.0` tag cannot publish until
 every gate below has durable evidence.
 
+## 1.2.0 release preparation — 2026-12-22
+
+A minor release. Portable browser applications can save a BFF method's binary
+response to a file the user picks (`pytinctureBrowserBffDownload`), and they
+now go to the login page when a BFF call gets a 401. A `StreamingResponse`
+returned by a BFF method keeps a valid declared `Content-Length`, which changes
+behaviour for a method that declares a wrong one. `docutils` moves to 0.23.1
+for two published vulnerabilities; it is a development dependency only.
+FastAPI, app-folder, live microapp and Lambda defaults are unchanged.
+
+Main at cad8a0f passed all 29 checks in
+[CI run 51112892217](https://github.com/pytincture/pytincture/actions/runs/51112892217),
+with the attestation job skipped as usual. The version and metadata changes must
+pass required CI again before merge and tag.
+
+Not claimed qualified:
+- the binary download with the real save dialog outside one check by hand, in
+  Playwright's Chromium on Linux. CI uses a file handle from the browser's
+  private file system. Chrome and Edge on Windows and macOS were not tried.
+- what 1.1.0 left open, which this release doesn't change: hybrid TLS on AWS
+  load balancers or a public host (#434) and its runbook (#435).
+
+Known and not fixed in this release: portable bundles are limited to 256 source
+files (#464), live microapps don't tell the host about a 401 (#462), and every
+401 from a BFF call counts as an expired session (#463).
+
+Signed-tag qualification, release attestations and protected publication remain
+required.
+
 ## 1.1.0 release preparation — 2026-12-09
 
 A minor release. Live microapps run their BFF calls sandboxed by default, with

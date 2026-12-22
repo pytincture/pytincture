@@ -150,7 +150,7 @@ Install the explicit server extra first; the base install does not acquire the
 HTTP client used by the opt-in live host:
 
 ```sh
-pip install "pytincture[microapps]==1.1.0"
+pip install "pytincture[microapps]==1.2.0"
 ```
 
 Keep your existing base app, then explicitly wrap it:
