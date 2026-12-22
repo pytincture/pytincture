@@ -3,7 +3,16 @@
 This project follows semantic versioning from 1.0. Dates and final entries are
 set when a release is published.
 
-## Unreleased
+## 1.2.0 — 2026-12-22
+
+Upgrading: nothing is required. Two behaviours change for existing apps.
+- A BFF method that returns a `StreamingResponse` with a `Content-Length`
+  must declare the right length. A wrong one now breaks the connection, and
+  one above the method's `stream_max_bytes` gets a 413.
+- Portable browser applications leave for the login page when a BFF call gets
+  a 401. A method or hook that raises 401 for another reason should use 403.
+
+Rebuild portable bundles to get the binary download and the login redirect.
 
 - Portable browser applications now go to `/{application}/login` when a BFF
   call gets a 401, as applications with generated clients already do.

@@ -198,7 +198,7 @@
         "npm": "effeb49c56f8d3b23674ab75c4037f20617cf8d960cc1d9ef219889c417287de"
       },
       "status": "passed",
-      "notes": "Integration PR #398 merged all seven outstanding PRs (#391\u2013#397), preserving their history. PR CI (38423518609), main CI (38424164078), signed-tag CI (38424202286), all 25 release checks and attestations (38425015755), and protected PyPI publication (38425590264) passed. Both public PyPI artifact hashes match the retained attested bytes. A fresh Python 3.14 public-index installation verifies defaults, configuration round-trips, BFF calls in both cache modes, oversized response rejection, opt-in CSP isolation, and eight installed tarfile link regression cases plus streaming. The local suite passed 1,293 tests with two optional skips and all 64 JavaScript tests. GitHub reports zero open Dependabot alerts after rescanning main. Bundled Python version-only scanners may still flag the documented tarfile backport; the patch does not upgrade the server interpreter. npm publication (38425590451) awaits independent environment approval. Final 1.0 remains tentatively October 17, 2026; final-release evidence and approvals are unchanged."
+      "notes": "Integration PR #398 merged all seven outstanding PRs (#391–#397), preserving their history. PR CI (38423518609), main CI (38424164078), signed-tag CI (38424202286), all 25 release checks and attestations (38425015755), and protected PyPI publication (38425590264) passed. Both public PyPI artifact hashes match the retained attested bytes. A fresh Python 3.14 public-index installation verifies defaults, configuration round-trips, BFF calls in both cache modes, oversized response rejection, opt-in CSP isolation, and eight installed tarfile link regression cases plus streaming. The local suite passed 1,293 tests with two optional skips and all 64 JavaScript tests. GitHub reports zero open Dependabot alerts after rescanning main. Bundled Python version-only scanners may still flag the documented tarfile backport; the patch does not upgrade the server interpreter. npm publication (38425590451) awaits independent environment approval. Final 1.0 remains tentatively October 17, 2026; final-release evidence and approvals are unchanged."
     }
   ],
   "representative_applications": {
@@ -997,7 +997,7 @@
       "approved_by": "Stephen Chapman",
       "approved_at": "2026-10-18T02:35:17.139001+00:00",
       "reason": "Owner explicitly requested skipping the deployed HTTPS/HSTS/proxy qualification and reported testing the application personally. Individual edge checks have not been independently verified.",
-      "approval_source": "Owner messages in the release preparation chat: \u201cjust skip it\u201d; \u201ci've tested it myself\u201d."
+      "approval_source": "Owner messages in the release preparation chat: “just skip it”; “i've tested it myself”."
     },
     {
       "scope": "repository_policy_reviews",
@@ -1068,6 +1068,17 @@
       ],
       "evidence_url": "https://github.com/pytincture/pytincture/actions/runs/48357708377",
       "notes": "Minor release: sandboxed live microapp BFFs on by default (Landlock and seccomp), host-verified identity for live microapp workers, @bff_limits per-method overrides, Python 3.15 support and opt-in hybrid post-quantum TLS. The breaking change is limited to the experimental live microapp API. Main at 7b1bf45 passed 28 checks with the attestation job skipped. The sandbox is tested on rootless Podman and GitHub ubuntu-24.04 runners only, not Docker or Fargate. Hybrid TLS is not qualified on AWS load balancers or a public host (#434), and its runbook (#435) is not written. Version metadata, merge, signed tag and attested publication still require their normal CI. No protection settings were changed and no independent CODEOWNER approval is claimed."
+    },
+    {
+      "version": "1.2.0",
+      "prepared_on": "2026-12-22",
+      "source_pull_requests": [
+        458,
+        459,
+        461
+      ],
+      "evidence_url": "https://github.com/pytincture/pytincture/actions/runs/51112892217",
+      "notes": "Minor release: portable browser applications can save a BFF binary response to a user-selected file and go to the login page on a 401; a StreamingResponse returned by a BFF method keeps a valid declared Content-Length; docutils 0.23.1 for two published vulnerabilities in a development dependency. Main at cad8a0f passed 29 checks with the attestation job skipped. The real save dialog was checked by hand once, in Playwright's Chromium on Linux; Chrome and Edge on Windows and macOS were not tried. Hybrid TLS remains not qualified on AWS load balancers or a public host (#434), and its runbook (#435) is not written. Version metadata, merge, signed tag and attested publication still require their normal CI. No protection settings were changed and no independent CODEOWNER approval is claimed."
     }
   ]
 }
