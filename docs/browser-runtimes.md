@@ -218,6 +218,16 @@ with installed dependencies currently bypass the in-memory appcode cache so an
 updated dependency cannot leave stale source bytes in that cache. Prebuilt archives
 remain immutable snapshots and should be rebuilt after dependency changes.
 
+## Expired sessions
+
+When a BFF call from a portable bundle gets a `401`, the page goes to
+`/{application}/login`. The call still raises its error, with
+`status_code == 401` and `sign_in_required` set, so the application never
+treats it as returned data; there is nothing to handle, because the page is
+leaving. Other statuses raise as before, with their limit fields.
+`pytinctureBrowserBffDownload` does not navigate: it reports
+`sign-in-required` in its result, so a save in progress is not interrupted.
+
 ## Binary downloads
 
 The generated host module also defines `pytinctureBrowserBffDownload`, which

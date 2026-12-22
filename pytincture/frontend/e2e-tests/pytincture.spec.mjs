@@ -238,6 +238,22 @@ json.dumps({
     expect(mutations).toEqual(['PUT', 'PUT', 'PATCH', 'PATCH', 'DELETE', 'DELETE'].map(value => ({value})));
 });
 
+test("portable BFF calls send an expired session to the login page", async ({ page, context }) => {
+    await loginAndStartPackagedApp(page);
+    // The fragment must not end up in the login location.
+    await page.evaluate(() => { location.hash = "#/orders"; });
+    await context.clearCookies({ name: /session/i });
+    const outcome = page.evaluate(async () => {
+        const {createBffCaller} = await import('/e2e_app/frontend/browser-runtimes.js');
+        const config = {application: 'e2e_app', csrfCookieName: globalThis.__pytinctureCsrfCookieName};
+        return createBffCaller(config)('e2e_data', 'E2EData', 'fetch', {}).then(
+            () => 'returned data', error => `${error.status_code} ${error.sign_in_required}`);
+    }).catch(() => 'page left');
+    await expect(page).toHaveURL(/\/e2e_app\/login$/);
+    // The call never looks like data: it fails, or the page is gone before it can report.
+    expect(['401 true', 'page left']).toContain(await outcome);
+});
+
 test("a declared call timeout outlasts 35 seconds in real Pyodide", async ({ page }) => {
     await loginAndStartPackagedApp(page);
     const result = await page.evaluate(() => globalThis.pytinctureBrowserRuntime.runtime.runPythonAsync(`

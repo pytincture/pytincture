@@ -5,6 +5,13 @@ set when a release is published.
 
 ## Unreleased
 
+- Portable browser applications now go to `/{application}/login` when a BFF
+  call gets a 401, as applications with generated clients already do.
+  Before, the call only raised `BFF <Class>.<method> failed (401)` and the
+  page stayed up with an expired session. The error is still raised, now with
+  `sign_in_required` set, so code that already handles a 401 keeps working.
+  Rebuild portable bundles to get it. Live microapps and
+  `pytinctureBrowserBffDownload` are unchanged.
 - Portable browser applications can save a BFF method's binary response to a
   file the user picks, with `pytinctureBrowserBffDownload` (#452). Bytes are
   streamed to the file and never held in memory; a short, interrupted or
