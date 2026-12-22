@@ -213,3 +213,15 @@ Must not change: existing callers, stream framing, CSRF, sign-in and origin chec
 - **D-22: Both open questions are accepted.** The lazy `Response` pass-through (D-10) is a
   supported contract, and a declared `Content-Length` stays on `StreamingResponse` results (D-11).
   Cost if wrong: D-11 can be taken out of the PR on its own; D-10 only has tests. (user, 2026-12-22)
+- **D-23: A body longer than its declared length breaks the connection, like a short one.** Kept
+  as it is, with a test and a line in the changelog, contract and guide: a method that declares a
+  wrong length used to work and now fails. Cost if wrong: drop the header when the body exceeds it,
+  which hides the error again. (Claude, code review of #458)
+- **D-24: A response refused with 413 still runs its background task.** Before lengths were kept,
+  an oversized body was cut short and the task ran, and it is often the cleanup for a temporary
+  file. A task that raises is logged and the 413 stands. A sync iterable inside the response can't
+  be reached to close it; it closes when the response is dropped. Cost if wrong: a task meant only
+  for success runs after a refusal. (Claude, code review of #458)
+- **D-25: The bridge reports `unsupported` when the runtime has no download caller.** A browser can
+  hold an older cached `browser-runtimes.js` next to a new `host.js`, and the bridge must not
+  throw. The caching of the runtime file itself is unchanged. (Claude, code review of #458)

@@ -15,7 +15,8 @@ set when a release is published.
 - A `StreamingResponse` returned by a BFF method keeps a valid declared
   `Content-Length` (#455). Before, the header was dropped. A declared length
   above the method's `stream_max_bytes` now gets a 413, and a body that ends
-  short of its declared length breaks the connection.
+  short of its declared length, or runs past it, breaks the connection. A
+  method that declares a wrong length used to work and now fails.
 
 ## 1.1.0 — 2026-12-09
 

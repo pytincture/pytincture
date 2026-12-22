@@ -144,8 +144,9 @@ correlation id. Responses carry `X-Request-ID`.
 
 A `StreamingResponse` returned by a method keeps a valid declared
 `Content-Length`. One above the method's `stream_max_bytes` is refused with
-`413` before any body. A body that its source or a stream limit ends early
-then breaks the connection. Without a declared length, such a body ends
+`413` before any body; the response's background task still runs. A body
+that its source or a stream limit ends early, or that runs past the declared
+length, then breaks the connection. Without a declared length, such a body ends
 normally and cannot be told from a complete one.
 
 Ordinary results are encoded through a bounded iterator before a response is

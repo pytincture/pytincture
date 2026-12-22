@@ -4487,6 +4487,13 @@ async def _refuse_oversized_stream(result: Any, limits: BFFCallLimits) -> None:
     close = getattr(result.body_iterator, "aclose", None)
     if callable(close):
         await close()
+    if result.background is not None:
+        # The task still runs, as it did when an oversized body was cut short:
+        # it is often the cleanup for what the method prepared.
+        try:
+            await result.background()
+        except Exception:
+            logger.exception("Background task of a refused BFF stream failed")
     raise HTTPException(
         status_code=413,
         detail=limit_detail("BFF_STREAM_MAX_BYTES", limits.stream_max_bytes, declared, "streaming"),

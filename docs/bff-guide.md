@@ -208,8 +208,10 @@ method can send the file in three ways:
   limits apply, and the call holds a BFF slot until the body ends. Raise
   `stream_max_bytes` and `stream_max_seconds` with `@bff_limits` for files over
   50 MiB or 300 seconds. A declared length above `stream_max_bytes` is refused
-  with 413 before any body. If the source or a limit ends the body early, the
-  connection breaks, so the browser never sees a short file as complete.
+  with 413 before any body; the response's background task still runs, so
+  cleanup placed there is not skipped. If the source or a limit ends the body
+  early, or the source sends more than it declared, the connection breaks, so
+  the browser never sees a wrong-sized file as complete.
 - **Return a `Response` subclass with an empty body whose `__call__` sends
   another response.** It runs as it is: BFF limits, timeouts and slots do not
   cover its body, so the method must bound it itself.

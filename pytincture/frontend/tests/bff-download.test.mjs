@@ -340,6 +340,11 @@ test('the host bridge parses JSON arguments and never throws', async () => {
         // Unparseable input reaches the caller with no filename, which it refuses as invalid-request.
         assert.deepEqual(calls[1][4], {});
         assert.deepEqual(calls[2][4], {});
+        // A browser can hold an older cached runtime that has no download caller.
+        await host.setup({engine: 'pyodide', assetUrl: () => ''});
+        const stale = globalThis.pytinctureBrowserBffDownload('api/x', 'X', 'get', '{}', '{"filename":"a.csv","contentType":"text/csv"}');
+        assert.deepEqual(await stale.result, {status: 'failed', code: 'unsupported', appCode: null, httpStatus: null, bytes: 0, cleanedUp: true});
+        assert.equal(stale.cancel(), false);
     } finally {
         for (const name of ['pytinctureAssetUrl', 'pytinctureBrowserBff', 'pytinctureBrowserBffSync', 'pytinctureBrowserBffStream', 'pytinctureBrowserBffDownload']) delete globalThis[name];
         if (prior === undefined) delete globalThis.document; else globalThis.document = prior;
