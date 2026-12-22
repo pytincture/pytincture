@@ -228,6 +228,13 @@ leaving. Other statuses raise as before, with their limit fields.
 `pytinctureBrowserBffDownload` does not navigate: it reports
 `sign-in-required` in its result, so a save in progress is not interrupted.
 
+Every `401` counts as an expired session, in portable bundles and in generated
+clients alike: the browser cannot tell the server's own refusal from a `401`
+that a BFF method or an authorization hook raises. Keep `401` for "not signed
+in". For a refusal that signing in again would not fix, such as an upstream
+service rejecting a key, raise `403` or another status, or return an error in
+the result.
+
 ## Binary downloads
 
 The generated host module also defines `pytinctureBrowserBffDownload`, which
