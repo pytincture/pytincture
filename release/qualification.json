@@ -1079,6 +1079,16 @@
       ],
       "evidence_url": "https://github.com/pytincture/pytincture/actions/runs/51112892217",
       "notes": "Minor release: portable browser applications can save a BFF binary response to a user-selected file and go to the login page on a 401; a StreamingResponse returned by a BFF method keeps a valid declared Content-Length; docutils 0.23.1 for two published vulnerabilities in a development dependency. Main at cad8a0f passed 29 checks with the attestation job skipped. The real save dialog was checked by hand once, in Playwright's Chromium on Linux; Chrome and Edge on Windows and macOS were not tried. Hybrid TLS remains not qualified on AWS load balancers or a public host (#434), and its runbook (#435) is not written. Version metadata, merge, signed tag and attested publication still require their normal CI. No protection settings were changed and no independent CODEOWNER approval is claimed."
+    },
+    {
+      "version": "1.2.1",
+      "prepared_on": "2026-12-23",
+      "source_pull_requests": [
+        467,
+        468
+      ],
+      "evidence_url": "https://github.com/pytincture/pytincture/actions/runs/51367714669",
+      "notes": "Patch release: a portable browser bundle may hold 1024 Python source files, up from 256 (#464), in the build, its report and the browser loader; browser wheels for live microapps keep 256. Main at 5a2c9f8 passed 29 checks with the attestation job skipped. A 1024-file bundle of small synthetic modules is imported in the pinned MicroPython under Node in CI; no browser run and no Pyodide run used a bundle over 256 files. A browser holding the older loader, served as immutable at an unversioned path, refuses such a bundle until its cache is cleared (#469). Hybrid TLS remains not qualified on AWS load balancers or a public host (#434), and its runbook (#435) is not written. Version metadata, merge, signed tag and attested publication still require their normal CI. No protection settings were changed and no independent CODEOWNER approval is claimed."
     }
   ]
 }

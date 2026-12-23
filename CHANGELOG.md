@@ -3,7 +3,14 @@
 This project follows semantic versioning from 1.0. Dates and final entries are
 set when a release is published.
 
-## Unreleased
+## 1.2.1 — 2026-12-23
+
+Upgrading: no behaviour changes for existing apps, and portable browser
+bundles don't need a rebuild. Prebuilt appcode archives do, as with every
+release: one made by `pytincture-build-appcode` is bound to the exact
+framework version, so a 1.2.1 server refuses a 1.2.0 archive. To serve a
+portable bundle with more than 256 source files, upgrade the server as well
+as the build; see the entry below for browsers that visited before.
 
 - Portable browser bundles may hold 1024 Python source files, up from 256
   (#464). The count covers the whole bundle, so the widget wheel alone used
