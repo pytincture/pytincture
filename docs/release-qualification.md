@@ -5,6 +5,40 @@ The machine-readable evidence record is
 with `scripts/check_release_gates.py`; a final `v1.0.0` tag cannot publish until
 every gate below has durable evidence.
 
+## 1.2.1 release preparation — 2026-12-23
+
+A patch release with one change: a portable browser bundle may hold 1024 Python
+source files, up from 256 (#464). The build, its report and the browser loader
+share the number, and the build error names the limit that was hit and the
+bundle's count. The 8 MiB limit on total source is unchanged, and browser wheels
+for live microapps keep their 256 file limit. FastAPI, app-folder, live microapp
+and Lambda defaults are unchanged.
+
+Main at 5a2c9f8 passed all 29 checks in
+[CI run 51367714669](https://github.com/pytincture/pytincture/actions/runs/51367714669),
+with the attestation job skipped as usual. The version and metadata changes must
+pass required CI again before merge and tag.
+
+Not claimed qualified:
+- a bundle of more than 256 files in a browser. CI installs a 1024-file bundle
+  with the loader into the pinned MicroPython under Node and imports every
+  module; the files are small synthetic modules, not a real widget wheel, and
+  Pyodide was not run with such a bundle.
+- what 1.1.0 and 1.2.0 left open, which this release doesn't change: hybrid TLS
+  on AWS load balancers or a public host (#434), its runbook (#435), and the
+  real save dialog on Chrome and Edge on Windows and macOS.
+
+Known and not fixed in this release: a browser that visited before the server
+upgrade keeps the older loader, which is served as immutable at an unversioned
+path, and refuses a bundle of more than 256 files until its cache is cleared
+(#469). The whole widget wheel still counts toward the limit, used or not
+(#464). Live microapps don't tell the host about a 401 (#462), every 401 from a
+BFF call counts as an expired session (#463), and npm publication has failed
+for every 1.x release (#466).
+
+Signed-tag qualification, release attestations and protected publication remain
+required.
+
 ## 1.2.0 release preparation — 2026-12-22
 
 A minor release. Portable browser applications can save a BFF method's binary

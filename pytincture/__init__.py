@@ -2,7 +2,7 @@
 pyTincture uvicorn launcher
 """
 
-__version__ = "1.2.0"
+__version__ = "1.2.1"
 
 import ipaddress
 import logging

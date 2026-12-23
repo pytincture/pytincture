@@ -3,7 +3,11 @@
 This project follows semantic versioning from 1.0. Dates and final entries are
 set when a release is published.
 
-## Unreleased
+## 1.2.1 — 2026-12-23
+
+Upgrading: nothing is required, and no existing bundle needs a rebuild. To
+serve a portable bundle with more than 256 source files, upgrade the server
+as well as the build; see the entry below for browsers that visited before.
 
 - Portable browser bundles may hold 1024 Python source files, up from 256
   (#464). The count covers the whole bundle, so the widget wheel alone used
