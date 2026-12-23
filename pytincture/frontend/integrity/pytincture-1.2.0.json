@@ -38,33 +38,33 @@
     },
     {
       "path": "dist/pytincture.js",
-      "sha256": "7a1e0d7c6aa93b464dc60b781d403845ea4328607f520c61efc2a2551dc82e29",
-      "sri": "sha384-SZ44T1lforj0a+U6khCnLGp6c+1I2r2VrJFnT9TWtzSr5uzB7EmT+3i6aCdITSP9"
+      "sha256": "567020c97c25c6a9b76190b7c9a85683740f72d62cc1408990023df6ff1cb312",
+      "sri": "sha384-u64oz1bOhx++TO02Oshwrcpcs0mHzQxGQOWON7VSnaBiYbQuqcTft2HEbnxMvkdM"
     },
     {
       "path": "dist/pytincture.js.map",
-      "sha256": "1ff7a7bb5473818d1c5569fdc9d3ce1948b6187cc5d95683d958bdf4807c45fb",
-      "sri": "sha384-dnWei/wzoLsrwrL+53c4uG1vgTrlTprdjDKBHCz2WXI2XNT+exRcGoanokyLK95T"
+      "sha256": "0e9434a5eda8e33971019542970e0081424225abb6fa14cce9d6924ddd2c03a4",
+      "sri": "sha384-U8ZvWAnEPcYt6s27OjmBK3O1MqSTTJ9T3mxqQ36drXi39+1nHhABrXS1wn4SHge+"
     },
     {
       "path": "dist/pytincture.esm.js",
-      "sha256": "db3c19771c05b00a91516bd231175595fd2bb6a9f1d51ae9315561e8a7496703",
-      "sri": "sha384-u+7wUKimfaXum2lahhNVr3YAuqaqny5zxla1ESseg0DpllAaOVPPBZXWvtiBCfwY"
+      "sha256": "930d1b8377ef20e8295e5f75cfebbf002819116bae25015515c8772fc14e8895",
+      "sri": "sha384-v4RkNTdKcDLcXGgR3ap+nwdpVphmOAbvF2wKXm2lHyIwCvrCISy2lgjPxVPe6zwU"
     },
     {
       "path": "dist/pytincture.esm.js.map",
-      "sha256": "0104a5b939c1b4bc4db21831299a65450d23b651a1aef13d8a6bf3b786a77dc7",
-      "sri": "sha384-e8xJExtf8N9P9Dcc5apfhLcsSkBCuGoVbABqP2uFsTbftsdBi66pR51WpOUN4C9H"
+      "sha256": "d99ce2753fdc1155d75a5a88c9d035a82c7e73a2637b1568e1d047789c6ec189",
+      "sri": "sha384-8x3hh3eXk5oy1LyEWGb+awsUO3jVa6/tfZGtYNBlMhSyiynUlTvQSLaj7F03mIr+"
     },
     {
       "path": "dist/pytincture.min.js",
-      "sha256": "282b86cc028e289950c30cb4ef867e46b10ab22514126db25394d184c370238b",
-      "sri": "sha384-uSc8YgPTiGFeXfDl1GEJCH3LhsAjVPMAXPFcVB0f5xmg/vsME5nGeX4mVfJ6Pxzp"
+      "sha256": "af8f89ae70ca2894e0726be5e61865d7050922926fbf19325450f79bace83c9a",
+      "sri": "sha384-ZwfZx8X03QGAj7t0gAgMaC36EcSewX2Oz2aJO5/KTTGEiA7VkGDaUMtCzkvtGnDu"
     },
     {
       "path": "dist/pytincture.min.js.map",
-      "sha256": "63b2d8215b31721bb1e416e76801208058f1299ae6098008103142b31b7d46e0",
-      "sri": "sha384-58giaifb6P6vDnsumtwH4VuWeMhUguoeG6Dk/H95ffktqQkIejhgFU1RPTtUgxZB"
+      "sha256": "16990ddc3287f4d9f69f74a24ac8e66208a8c8476b79fb4c7d25486129218061",
+      "sri": "sha384-DMvGpaarJjQUoLK09vbSlWeWgGVIlkpBGypKjbR4fbVftNlqqjdv037BEqXJlDM1"
     },
     {
       "path": "vendor/materialdesignicons/LICENSE",

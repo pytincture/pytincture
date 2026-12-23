@@ -12,7 +12,8 @@ set when a release is published.
   limit that was hit and the bundle's actual count. A bundle with more than
   256 files needs the server upgraded too: the loader it sends enforces the
   same limit, and an older one refuses the bundle with "Invalid Python
-  source bundle".
+  source bundle". Browser wheels for live microapps keep their
+  256 file limit.
 
 ## 1.2.0 — 2026-12-22
 

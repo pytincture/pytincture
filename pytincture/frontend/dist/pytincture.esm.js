@@ -623,6 +623,7 @@ __export(browser_runtimes_exports, {
   createOnceCallable: () => createOnceCallable,
   evaluatePythonJavascript: () => evaluatePythonJavascript,
   installResources: () => installResources,
+  installSources: () => installSources,
   preparePackageResources: () => preparePackageResources,
   publishLoadedAssets: () => publishLoadedAssets,
   runBrowserApplication: () => runBrowserApplication,
@@ -1115,13 +1116,15 @@ function createBffDownloadCaller(config) {
 }
 function installSources(runtime, bundle) {
   const files = bundle == null ? void 0 : bundle.files;
-  if (!files || typeof files !== "object" || Array.isArray(files) || Object.keys(files).length > 256) throw new Error("Invalid Python source bundle");
+  if (!files || typeof files !== "object" || Array.isArray(files)) throw new Error("Invalid Python source bundle");
+  const count = Object.keys(files).length;
+  if (count > MAX_SOURCE_FILES) throw new Error(`Python source bundle exceeds ${MAX_SOURCE_FILES} files: it has ${count}`);
   let size = 0;
   for (const [path, source] of Object.entries(files)) {
     relativePath(path);
     if (!path.endsWith(".py") || typeof source !== "string") throw new Error("Invalid Python source file");
     size += new TextEncoder().encode(source).length;
-    if (size > 8 * 1024 * 1024) throw new Error("Python source bundle exceeds 8 MiB");
+    if (size > MAX_SOURCE_BYTES) throw new Error("Python source bundle exceeds 8 MiB");
     const directory = path.slice(0, path.lastIndexOf("/"));
     if (path.includes("/")) runtime.FS.mkdirTree(`/${directory}`);
     runtime.FS.writeFile(`/${path}`, source);
@@ -1310,7 +1313,7 @@ import ${manifest.entrypoint} as _pytincture_client`));
   await phase("application-entrypoint", manifest.entrypoint, () => handle.call("main"));
   return handle;
 }
-var BROWSER_RUNTIMES, decodeJson, digest, DOWNLOAD_WRITE_BYTES, DOWNLOAD_ERROR_BODY_BYTES, MEDIA_TYPE;
+var BROWSER_RUNTIMES, decodeJson, digest, DOWNLOAD_WRITE_BYTES, DOWNLOAD_ERROR_BODY_BYTES, MEDIA_TYPE, MAX_SOURCE_FILES, MAX_SOURCE_BYTES;
 var init_browser_runtimes = __esm({
   "browser-runtimes.js"() {
     init_microapps();
@@ -1320,6 +1323,8 @@ var init_browser_runtimes = __esm({
     DOWNLOAD_WRITE_BYTES = 1024 * 1024;
     DOWNLOAD_ERROR_BODY_BYTES = 64 * 1024;
     MEDIA_TYPE = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/;
+    MAX_SOURCE_FILES = 1024;
+    MAX_SOURCE_BYTES = 8 * 1024 * 1024;
   }
 });
 

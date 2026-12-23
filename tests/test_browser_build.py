@@ -405,7 +405,7 @@ def test_the_source_file_limit_counts_generated_files_and_reports_the_count(tmp_
 
 
 def test_an_application_over_the_source_file_limit_fails_in_discovery(tmp_path):
-    with pytest.raises(ValueError, match='exceeds 1024 files: the application alone'):
+    with pytest.raises(ValueError, match='exceed 1024 files: the application alone'):
         build_browser_bundle(many_modules(tmp_path, 1025))
 
 

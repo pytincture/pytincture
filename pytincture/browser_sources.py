@@ -208,7 +208,7 @@ def imported_modules(name, source, *, server_only_imports=()):
 
 
 def discover_sources(root, entry, files, bff, *, discover=True, import_aliases=None, substitutions=None,
-                     server_only_imports=(), empty_initializers=()):
+                     server_only_imports=(), empty_initializers=(), max_files=MAX_SOURCE_FILES):
     selected = {}
     boundaries = set()
     explicit = set(files)
@@ -228,9 +228,9 @@ def discover_sources(root, entry, files, bff, *, discover=True, import_aliases=N
         if physical != name and substitutions is not None:
             substitutions[name] = physical
         selected[name] = source
-        if len(selected) > MAX_SOURCE_FILES:
-            raise ValueError(f'Browser source bundle exceeds {MAX_SOURCE_FILES} files: '
-                             f'the application alone has more than {MAX_SOURCE_FILES}')
+        if len(selected) > max_files:
+            raise ValueError(f'Browser sources exceed {max_files} files: '
+                             f'the application alone has more than {max_files}')
         if name in empty_initializers:
             continue
         if has_bff_export_class(name, source=source):
