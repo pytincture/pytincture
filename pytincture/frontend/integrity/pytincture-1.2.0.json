@@ -13,8 +13,8 @@
   "assets": [
     {
       "path": "browser-runtimes.js",
-      "sha256": "9e7eb5967398ae80068ef4b88f7390781807a0240f8dff9432e1b18387ba577c",
-      "sri": "sha384-RyR4QFsKovwiUOQ2DElQBq0GXfRwVflnlWI83XML9jOmPp3auj/pmD0xRtV+3/9o"
+      "sha256": "6319adfd9bda44f4350847816ab14c7af87e6e72003896bd02e50de712f9d845",
+      "sri": "sha384-2WvlSU8/BBsTevWVId1gYxqPFwdmsfE6Q08b8a2mgNUdZ/SU7uhPSIsEbhuIiGw8"
     },
     {
       "path": "microapps.js",

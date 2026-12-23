@@ -167,8 +167,12 @@ presence before app startup. API presence does not grant microphone, clipboard,
 GPU or other browser permissions. Those flows need browser tests and appropriate
 server permissions policy.
 
-Limits are 256 source files / 8 MiB total source, 32 MiB per resource and 128 MiB
-aggregate bundle, with at most 4096 inventory entries. Wheel expansion is bounded
+Limits are 1024 source files / 8 MiB total source, 32 MiB per resource and 128 MiB
+aggregate bundle, with at most 4096 inventory entries. The file count covers the
+whole bundle: the application, every module of the widget wheel and of each
+dependency wheel, and generated files. The limit was 256 files up to 1.2.0; a
+bundle with more than 256 needs a server on a later release, because the loader
+the server sends enforces the same limit. Wheel expansion is bounded
 before reading. MicroPython heap configuration is 1–128 MiB (16 MiB default).
 Size failures do not replace the published bundle.
 

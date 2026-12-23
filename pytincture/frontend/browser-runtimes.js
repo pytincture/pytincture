@@ -472,16 +472,22 @@ export function createBffDownloadCaller(config) {
     };
 }
 
-function installSources(runtime, bundle) {
+// The build enforces the same two numbers (MAX_SOURCE_FILES and
+// MAX_SOURCE_BYTES in browser_sources.py); change them together.
+const MAX_SOURCE_FILES = 1024;
+const MAX_SOURCE_BYTES = 8 * 1024 * 1024;
+
+export function installSources(runtime, bundle) {
     const files = bundle?.files;
-    if (!files || typeof files !== "object" || Array.isArray(files)
-        || Object.keys(files).length > 256) throw new Error("Invalid Python source bundle");
+    if (!files || typeof files !== "object" || Array.isArray(files)) throw new Error("Invalid Python source bundle");
+    const count = Object.keys(files).length;
+    if (count > MAX_SOURCE_FILES) throw new Error(`Python source bundle exceeds ${MAX_SOURCE_FILES} files: it has ${count}`);
     let size = 0;
     for (const [path, source] of Object.entries(files)) {
         relativePath(path);
         if (!path.endsWith(".py") || typeof source !== "string") throw new Error("Invalid Python source file");
         size += new TextEncoder().encode(source).length;
-        if (size > 8 * 1024 * 1024) throw new Error("Python source bundle exceeds 8 MiB");
+        if (size > MAX_SOURCE_BYTES) throw new Error("Python source bundle exceeds 8 MiB");
         const directory = path.slice(0, path.lastIndexOf("/"));
         if (path.includes("/")) runtime.FS.mkdirTree(`/${directory}`);
         runtime.FS.writeFile(`/${path}`, source);

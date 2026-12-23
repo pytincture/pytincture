@@ -8,6 +8,11 @@ from pytincture.dataclass import has_bff_export_class
 from pytincture.backend.browser_packages import browser_asset_path_is_safe
 from pytincture.browser_boundaries import excluded_module, excluded_import
 
+# The browser loader enforces the same two numbers (installSources in
+# frontend/browser-runtimes.js); change them together.
+MAX_SOURCE_FILES = 1024
+MAX_SOURCE_BYTES = 8 * 1024 * 1024
+
 
 def relative_path(value):
     if not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9_@./-]+', value):
@@ -223,8 +228,9 @@ def discover_sources(root, entry, files, bff, *, discover=True, import_aliases=N
         if physical != name and substitutions is not None:
             substitutions[name] = physical
         selected[name] = source
-        if len(selected) > 256:
-            raise ValueError('Browser source bundle exceeds 256 files')
+        if len(selected) > MAX_SOURCE_FILES:
+            raise ValueError(f'Browser source bundle exceeds {MAX_SOURCE_FILES} files: '
+                             f'the application alone has more than {MAX_SOURCE_FILES}')
         if name in empty_initializers:
             continue
         if has_bff_export_class(name, source=source):

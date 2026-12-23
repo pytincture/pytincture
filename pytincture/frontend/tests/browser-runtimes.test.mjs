@@ -428,3 +428,21 @@ test('the bundled host passes a declared timeout to the BFF caller', async () =>
         else globalThis.document = priorDocument;
     }
 });
+
+test('the loader installs up to 1024 source files and names the count beyond that', async () => {
+    const {installSources} = await import('../browser-runtimes.js');
+    const bundle = count => ({files: Object.fromEntries(Array.from({length: count}, (_, index) => [`pkg/m${index}.py`, 'value = 1\n']))});
+    for (const count of [257, 1024]) {
+        const written = [];
+        installSources({FS: {mkdirTree: () => {}, writeFile: path => written.push(path)}}, bundle(count));
+        assert.equal(written.length, count);
+        assert.equal(written[count - 1], `/pkg/m${count - 1}.py`);
+    }
+    const written = [];
+    assert.throws(() => installSources({FS: {mkdirTree: () => {}, writeFile: path => written.push(path)}}, bundle(1025)),
+        /exceeds 1024 files: it has 1025/);
+    assert.equal(written.length, 0);
+    for (const invalid of [null, {}, {files: []}, {files: 'x'}]) {
+        assert.throws(() => installSources({FS: {}}, invalid), /Invalid Python source bundle/);
+    }
+});

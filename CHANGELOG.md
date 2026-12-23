@@ -3,6 +3,17 @@
 This project follows semantic versioning from 1.0. Dates and final entries are
 set when a release is published.
 
+## Unreleased
+
+- Portable browser bundles may hold 1024 Python source files, up from 256
+  (#464). The count covers the whole bundle, so the widget wheel alone used
+  78 to 116 of the 256 and a mid-sized application reached the limit. The
+  8 MiB limit on total source is unchanged. The build error now names the
+  limit that was hit and the bundle's actual count. A bundle with more than
+  256 files needs the server upgraded too: the loader it sends enforces the
+  same limit, and an older one refuses the bundle with "Invalid Python
+  source bundle".
+
 ## 1.2.0 — 2026-12-22
 
 Upgrading: nothing is required. Two behaviours change for existing apps.
