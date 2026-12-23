@@ -446,3 +446,28 @@ test('the loader installs up to 1024 source files and names the count beyond tha
         assert.throws(() => installSources({FS: {}}, invalid), /Invalid Python source bundle/);
     }
 });
+
+test('MicroPython imports a 1024-file bundle installed by the loader', async () => {
+    // The real pinned runtime, with the heap a bundle gets when its manifest names none.
+    const {installSources} = await import('../browser-runtimes.js');
+    const {loadMicroPython} = await import('../../browser_vendor/micropython.mjs');
+    const output = [];
+    const runtime = await loadMicroPython({heapsize: 8 * 1024 * 1024, pystack: 2 * 1024, linebuffer: true, stdout: line => output.push(line)});
+    const methods = Array.from({length: 12}, (_, index) => `    def method_${index}(self, value=None):\n        self.children.append((value, ${index}))\n        return len(self.children) + ${index}\n`).join('');
+    const files = {'app/__init__.py': ''};
+    for (let index = 0; index < 1023; index++) {
+        files[`app/m${index}.py`] = `TITLE = "Screen ${index}"\nclass Screen:\n    def __init__(self):\n        self.children = []\n${methods}`;
+    }
+    assert.equal(Object.keys(files).length, 1024);
+    installSources(runtime, {files});
+    runtime.runPython(`
+import sys
+sys.path.insert(0, '/')
+total = 0
+for index in range(1023):
+    module = __import__('app.m%d' % index, None, None, ('Screen',))
+    total += module.Screen().method_0(1)
+print('imported', total, module.TITLE)
+`);
+    assert.deepEqual(output, ['imported 1023 Screen 1022']);
+});

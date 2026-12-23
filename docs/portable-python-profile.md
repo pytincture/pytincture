@@ -172,7 +172,11 @@ aggregate bundle, with at most 4096 inventory entries. The file count covers the
 whole bundle: the application, every module of the widget wheel and of each
 dependency wheel, and generated files. The limit was 256 files up to 1.2.0; a
 bundle with more than 256 needs a server on a later release, because the loader
-the server sends enforces the same limit. Wheel expansion is bounded
+the server sends enforces the same limit. Upgrading the server is not enough for
+a browser that already holds the older loader: the framework's JavaScript is
+served as immutable for a year at an unversioned path, so that browser keeps
+refusing the bundle with "Invalid Python source bundle" until its cache is
+cleared. Wheel expansion is bounded
 before reading. MicroPython heap configuration is 1–128 MiB (16 MiB default).
 Size failures do not replace the published bundle.
 
