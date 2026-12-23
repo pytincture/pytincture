@@ -291,3 +291,12 @@ def test_unsupported_ui_shapes_fail_before_publication(tmp_path, source, match):
     backend = private_app(tmp_path, source=source)
     with pytest.raises(ValueError, match=match): build(tmp_path, backend)
     assert not (tmp_path / 'public').exists()
+
+
+def test_a_browser_wheel_keeps_its_256_source_file_limit(tmp_path):
+    # Portable bundles moved to 1024 files (#464); browser wheels share the discovery code but not the limit.
+    names = [f'screen_{index}' for index in range(300)]
+    source = ''.join(f'import {name}\n' for name in names) + 'async def mount(context):\n    pass\n'
+    backend = private_app(tmp_path, source=source, extra={f'{name}.py': 'value = 1\n' for name in names})
+    with pytest.raises(ValueError, match='exceed 256 files: the application alone'): build(tmp_path, backend)
+    assert not (tmp_path / 'public').exists()

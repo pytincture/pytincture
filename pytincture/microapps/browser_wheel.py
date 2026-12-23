@@ -30,6 +30,9 @@ from pytincture.packaged_apps import _load_distribution
 from .browser_safety import validate_browser_archive
 from .manager import BrowserArtifact, WheelArtifact, _checked_copy, _unpack_wheel
 
+# A browser wheel keeps its own limit; portable bundles have a higher one (#464).
+_MAX_SOURCE_FILES = 256
+
 
 _BRIDGE = '''import json
 _context = None
@@ -190,7 +193,7 @@ def build_browser_wheel(backend: WheelArtifact, output_directory, *, namespace, 
         root = packaged.modules_path
         entry = module.replace('.', '/')
         entry += '/__init__.py' if (root / entry / '__init__.py').is_file() else '.py'
-        sources, boundaries = discover_sources(root, entry, files, [])
+        sources, boundaries = discover_sources(root, entry, files, [], max_files=_MAX_SOURCE_FILES)
         if entry in boundaries:
             raise ValueError('The browser entrypoint cannot be a BFF implementation')
         private_initializers = {
@@ -205,7 +208,7 @@ def build_browser_wheel(backend: WheelArtifact, output_directory, *, namespace, 
         # pass may have reached helpers imported only by a private initializer.
         empty_initializers = private_initializers.intersection(sources) - boundaries
         if empty_initializers:
-            sources, boundaries = discover_sources(root, entry, files, [],
+            sources, boundaries = discover_sources(root, entry, files, [], max_files=_MAX_SOURCE_FILES,
                                                    empty_initializers=empty_initializers)
         definition = next((node for node in ast.parse(sources[entry]).body
                            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == function), None)

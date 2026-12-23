@@ -26,7 +26,8 @@ from pytincture.browser_assets import canonical_json, audit_assets, seal_manifes
 from pytincture.backend.pages import find_app_string_setting, find_main_window_subclass, entrypoint_definitions
 from pytincture.browser_sources import (relative_path as _relative, read_source as _read,
                                         module_name as _module, discover_sources, imported_modules,
-                                        validate_import_aliases, browser_source_path, browser_source, bridge_widget_imports)
+                                        validate_import_aliases, browser_source_path, browser_source, bridge_widget_imports,
+                                        MAX_SOURCE_FILES, MAX_SOURCE_BYTES)
 from pytincture.dataclass import get_bff_manifest, has_bff_export_class
 
 TEMPLATES = Path(__file__).with_name('browser_templates')
@@ -512,8 +513,13 @@ def _prepare_browser_bundle(config_file, *, application=None, engine="micropytho
                     raise ValueError(f'{name}:{line}: required browser support imports server-only module {imported}')
     report['shims'] = sorted(vendor_modules | {name for name in sources if name.startswith('_pytincture_') and name not in {'_pytincture_bootstrap.py', '_pytincture_bff.py'}}) if engine == 'micropython' else []
     _check_imports({**sources, 'declared_dynamic_imports.py': '\n'.join('import '+name for name in config.get('dynamic-imports', []))}, root, vendor_modules, engine, server_only)
-    if len(sources) > 256 or sum(len(value.encode()) for value in sources.values()) > 8 * 1024 * 1024:
-        raise ValueError('Browser source bundle exceeds 256 files or 8 MiB')
+    source_bytes = sum(len(value.encode()) for value in sources.values())
+    if len(sources) > MAX_SOURCE_FILES:
+        raise ValueError(f'Browser source bundle exceeds {MAX_SOURCE_FILES} files: it has {len(sources)}, '
+                         'counting the application, the widget wheel, dependency wheels and generated files')
+    if source_bytes > MAX_SOURCE_BYTES:
+        raise ValueError(f'Browser source bundle exceeds {MAX_SOURCE_BYTES // (1024 * 1024)} MiB: '
+                         f'it has {source_bytes} bytes of source')
     micropython = (config_file.parent / config['micropython-assets']).resolve() if config.get('micropython-assets') else VENDOR
     runtime_inventory = json.loads((VENDOR/'inventory.json').read_text())['packages'][0]['files']
     for name in ('micropython.mjs', 'micropython.wasm'):
@@ -593,7 +599,7 @@ def build_browser_bundle(config_file, *, application=None, check=False, report_p
     if not isinstance(requested, list) or not requested or any(not isinstance(r, str) or r not in {'pyodide', 'micropython'} for r in requested) or len(set(requested)) != len(requested):
         raise ValueError('runtimes must be a nonempty list of pyodide and/or micropython')
     report = {'schema': 1, 'profile': PROFILE, 'requested_runtimes': requested, 'runtimes': {},
-              'limits': {'source_files': 256, 'source_bytes': 8388608, 'bundle_bytes': 134217728},
+              'limits': {'source_files': MAX_SOURCE_FILES, 'source_bytes': MAX_SOURCE_BYTES, 'bundle_bytes': 134217728},
               'analysis_limits': 'Static validation cannot prove arbitrary dynamic Python or JS; run the conformance suite.'}
     prepared = {}
     for engine in ('pyodide', 'micropython'):

@@ -377,3 +377,43 @@ def test_browser_bundle_rejects_server_manifest_in_public_output(tmp_path):
     result = build_browser_bundle(config, check=True)
     with pytest.raises(ValueError, match='outside the browser output'):
         build_browser_bundle(config, server_bff_manifest=result.parent / 'server-bff.json')
+
+
+def many_modules(tmp_path, count):
+    """An application whose entry imports `count - 1` more modules of its own."""
+    names = [f'screen_{index}' for index in range(count - 1)]
+    for name in names:
+        (tmp_path / f'{name}.py').write_text('value = 1\n')
+    return project(tmp_path, client=''.join(f'import {name}\n' for name in names) + 'async def main():\n    pass\n')
+
+
+def test_a_bundle_may_hold_more_than_256_source_files(tmp_path):
+    # 257 is the count that failed a consumer's build (#464).
+    result = build_browser_bundle(many_modules(tmp_path, 257))
+    for name in ('sources.json', 'sources-pyodide.json'):
+        files = json.loads((result.parent / name).read_text())['files']
+        assert len(files) > 256 and 'screen_255.py' in files
+    report = json.loads((result.parent / 'compatibility.json').read_text())
+    assert report['limits']['source_files'] == 1024
+
+
+def test_the_source_file_limit_counts_generated_files_and_reports_the_count(tmp_path):
+    # 1024 application files fit discovery; the generated files then pass the limit.
+    with pytest.raises(ValueError, match=r'exceeds 1024 files: it has 10\d\d, counting the application'):
+        build_browser_bundle(many_modules(tmp_path, 1024))
+    assert not (tmp_path / 'browser').exists()
+
+
+def test_an_application_over_the_source_file_limit_fails_in_discovery(tmp_path):
+    with pytest.raises(ValueError, match='exceed 1024 files: the application alone'):
+        build_browser_bundle(many_modules(tmp_path, 1025))
+
+
+def test_the_build_and_the_browser_loader_enforce_the_same_source_limits():
+    import re
+    from pytincture.browser_sources import MAX_SOURCE_FILES, MAX_SOURCE_BYTES
+    loader = Path('pytincture/frontend/browser-runtimes.js').read_text()
+    files = re.search(r'^const MAX_SOURCE_FILES = (\d+);$', loader, re.M)
+    size = re.search(r'^const MAX_SOURCE_BYTES = (\d+) \* 1024 \* 1024;$', loader, re.M)
+    assert int(files.group(1)) == MAX_SOURCE_FILES == 1024
+    assert int(size.group(1)) * 1024 * 1024 == MAX_SOURCE_BYTES
